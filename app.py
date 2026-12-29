@@ -24,7 +24,38 @@ ROWS = [
 COLUMNS = ["Código","Disciplina","Partida","Unidad","Cantidad","P. unitario USD","Total USD ilustrativo"]
 # Datos fijos para diseño: no constituyen motor de estimación ni se recalculan.
 SUMMARY = pd.DataFrame({"Disciplina":["Mecánica","Civil","Montaje","Electricidad","Instrumentación"], "USD":[432000,138000,127000,121000,42000]})
-DEMO_TOTAL = "USD 860.000"
+# Valores estáticos para evaluar la interfaz. No representan un cálculo de CAPEX.
+DEMO_TOTAL = "USD 1.000.000"
+DIRECT_TOTAL = 860000
+INDIRECT_TOTAL = 110000
+SUBTOTAL = 970000
+CONTINGENCY = 30000
+SYS_ROWS = [
+    ("10", "Civil", 0, 10000, 28000, 100000, 2400, 138000, "16,05%"),
+    ("50", "Mecánica", 360000, 20000, 12000, 40000, 400, 432000, "50,23%"),
+    ("70", "Montaje", 0, 0, 27000, 100000, 1600, 127000, "14,77%"),
+    ("94", "Electricidad", 85000, 10000, 6000, 20000, 400, 121000, "14,07%"),
+    ("95", "Instrumentación", 20000, 10000, 2000, 10000, 200, 42000, "4,88%"),
+]
+SYS_TOTAL = ("", "TOTAL COSTOS DIRECTOS", 465000, 50000, 75000, 270000, 5000, 860000, "100,00%")
+INDIRECT_ROWS = [
+    ("CI-01", "Ingeniería y gestión", 50000),
+    ("CI-02", "Administración de obra", 40000),
+    ("CI-03", "Otros costos indirectos", 20000),
+]
+
+def number(value):
+    return f"{value:,}".replace(",", ".")
+
+def usd(value):
+    return f"USD {number(value)}"
+
+def set_capex_view(view):
+    st.session_state.capex_view = view
+
+def reset_capex_view():
+    set_capex_view("summary")
+
 
 st.markdown("""
 <style>
@@ -38,7 +69,7 @@ st.markdown("""
 [data-testid="stSidebar"] [data-testid="stSelectbox"] * {color:#153044;}
 [data-testid="stSidebar"] [data-testid="stSelectbox"] label p {color:#b4c6d3;}
 [data-testid="stSidebar"] button[kind="header"] {color:#f5f8fb;}
-.block-container {padding-top:2.2rem;padding-bottom:3rem;max-width:1500px;}
+.block-container {padding-top:4.1rem;padding-bottom:3rem;max-width:1500px;}
 [data-testid="stMetric"] {background:white;border:1px solid #dce5eb;border-radius:12px;padding:18px 20px;}
 [data-testid="stMetricValue"] {font-size:1.7rem;color:#153044;}
 [data-testid="stVerticalBlockBorderWrapper"] {background:white;border-color:#dce5eb;border-radius:12px;}
@@ -54,19 +85,34 @@ h1,h2,h3 {color:#153044;letter-spacing:-.035em;}
 .hero {padding:24px 26px;background:linear-gradient(117deg,#153044,#1f5360);border-radius:14px;margin-bottom:18px;}
 .hero h2 {color:white;margin:0 0 8px;font-size:29px;}
 .hero p {color:#d6e7ec;margin:0;font-size:15px;}
+.capex-label {color:#153044;font-weight:650;padding:10px 0;}
+.capex-amount {color:#153044;font-weight:700;text-align:right;padding:10px 0;font-variant-numeric:tabular-nums;}
+.capex-total {display:flex;justify-content:space-between;align-items:center;gap:12px;background:#153044;color:white;padding:18px 20px;border-radius:9px;font-weight:700;font-size:1.1rem;}
+.capex-total span:last-child {font-size:1.35rem;white-space:nowrap;}
+.sys-scroll {overflow-x:auto;}
+.sys-table {width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.sys-table th {background:#e8eef3;color:#153044;border:1px solid #dce5eb;padding:10px 8px;text-align:center;}
+.sys-table td {padding:12px 9px;border-bottom:1px solid #dce5eb;text-align:right;}
+.sys-table td:nth-child(-n+2) {text-align:left;}
+.sys-table tbody tr:nth-child(even) {background:#f6f8fa;}
+.sys-table tfoot td {background:#e3edf0;font-weight:700;color:#153044;}
 </style>
 """, unsafe_allow_html=True)
 
 if "page" not in st.session_state:
     st.session_state.page = "Inicio"
 
+if "capex_view" not in st.session_state:
+    st.session_state.capex_view = "summary"
+
 def go(page):
     st.session_state.page = page
+    reset_capex_view()
 
 with st.sidebar:
     st.markdown('<div class="brand"><div class="brandmark">EP</div><div><div class="brandname">Engineering<br>Portal</div><div class="brandversion">V0.1 Alpha</div></div></div>', unsafe_allow_html=True)
     st.caption("ESPACIO DE TRABAJO")
-    page = st.radio("Navegación", PAGES, key="page", label_visibility="collapsed")
+    page = st.radio("Navegación", PAGES, key="page", label_visibility="collapsed", on_change=reset_capex_view)
     st.divider()
     st.caption("Proyecto activo")
     project = st.selectbox("Proyecto activo", [p["Proyecto"] for p in PROJECTS], key="project", label_visibility="collapsed")
@@ -121,42 +167,94 @@ elif page == "Proyectos":
     st.button("Ir a CAPEX",on_click=go,args=("CAPEX",),type="primary")
 
 elif page == "CAPEX":
-    st.title("Estimación CAPEX")
-    st.caption(f"{project} · Revisión 00 · Moneda USD · Vista de referencia")
-    a,b,c = st.columns(3)
-    a.metric("CAPEX ilustrativo",DEMO_TOTAL)
-    b.metric("Costos directos ilustrativos",DEMO_TOTAL)
-    c.metric("Revisión","00")
-    overview,details,indirects,assumptions=st.tabs(["Resumen","Partidas directas","Costos indirectos","Bases y supuestos"])
-    with overview:
-        left,right=st.columns([1.5,1])
+    view = st.session_state.capex_view
+
+    def context():
+        st.caption(f"{project} · Revisión 00 · Moneda USD · Datos ficticios · Solo consulta")
+
+    def summary_line(label, value, target=None):
+        left, amount, arrow = st.columns([5, 3, 0.8], vertical_alignment="center")
         with left:
+            st.markdown(f'<div class="capex-label">{label}</div>', unsafe_allow_html=True)
+        with amount:
+            st.markdown(f'<div class="capex-amount">{number(value)}</div>', unsafe_allow_html=True)
+        if target:
+            with arrow:
+                st.button("→", key=f"detail_{target}", help=f"Ver detalle: {label}",
+                          on_click=set_capex_view, args=(target,), width="stretch")
+        st.divider()
+
+    if view == "summary":
+        st.title("Area Summary")
+        context()
+        a, b, c = st.columns(3)
+        a.metric("Costos directos", usd(DIRECT_TOTAL))
+        b.metric("Costos indirectos", usd(INDIRECT_TOTAL))
+        c.metric("CAPEX total", DEMO_TOTAL)
+        with st.container(border=True):
+            st.subheader("Resumen económico")
+            summary_line("Total costos directos", DIRECT_TOTAL, "direct")
+            summary_line("Total costos indirectos", INDIRECT_TOTAL, "indirect")
+            summary_line("Subtotal directo + indirecto", SUBTOTAL)
+            summary_line("Contingencia", CONTINGENCY)
+            st.markdown(f'<div class="capex-total"><span>CAPEX TOTAL</span><span>{DEMO_TOTAL}</span></div>', unsafe_allow_html=True)
+        st.caption("Los montos son fijos y demostrativos. La consolidación automática se incorporará después.")
+        a,b = st.columns(2)
+        with a:
+            st.button("Registro de partidas", icon=":material/list_alt:", key="open_partidas",
+                      on_click=set_capex_view, args=("partidas",), width="stretch")
+        with b:
+            st.button("Bases y supuestos", icon=":material/description:", key="open_bases",
+                      on_click=set_capex_view, args=("bases",), width="stretch")
+    else:
+        st.button("Volver a Area Summary", icon=":material/arrow_back:", key="back_summary",
+                  on_click=reset_capex_view)
+        if view == "direct":
+            st.title("Costos directos")
+            context()
+            st.metric("Total costos directos", usd(DIRECT_TOTAL))
             with st.container(border=True):
-                st.subheader("Distribución preliminar")
-                chart()
-        with right:
+                st.subheader("Resumen por sistema (SYS)")
+                # HTML de consulta con encabezados agrupados; datos locales fijos.
+                header = """<thead><tr><th rowspan="2">SYS</th><th rowspan="2">Descripción</th>
+                <th colspan="2">Compras directas</th><th>Compras contratista</th>
+                <th colspan="2">Construcción</th><th rowspan="2">Total USD</th><th rowspan="2">%</th></tr>
+                <tr><th>Foráneo USD</th><th>Local USD</th><th>Local USD</th><th>Costo USD</th><th>HH</th></tr></thead>"""
+                def html_row(values):
+                    return "<tr>" + "".join(f"<td>{number(v) if isinstance(v,int) else v}</td>" for v in values) + "</tr>"
+                markup = ('<div class="sys-scroll"><table class="sys-table">' + header + "<tbody>"
+                          + "".join(html_row(r) for r in SYS_ROWS) + "</tbody><tfoot>"
+                          + html_row(SYS_TOTAL) + "</tfoot></table></div>")
+                st.markdown(markup, unsafe_allow_html=True)
+                st.caption("Códigos SYS, distribución de compras, HH y porcentajes son ejemplos sin relación con proyectos reales.")
+        elif view == "indirect":
+            st.title("Costos indirectos")
+            context()
+            st.metric("Total costos indirectos", usd(INDIRECT_TOTAL))
             with st.container(border=True):
-                st.subheader("Resumen económico")
-                st.dataframe(SUMMARY,hide_index=True,width="stretch",column_config={"USD":st.column_config.NumberColumn("USD",format="dollar")})
-                st.caption("Montos fijos de demostración. No se recalculan.")
-    with details:
-        st.subheader("Registro de partidas")
-        st.caption("Prueba la edición de cantidad y precio. Los importes son ilustrativos y no se actualizan.")
-        discipline=st.selectbox("Filtrar por disciplina",["Todas"]+sorted(SUMMARY["Disciplina"].tolist()))
-        table=pd.DataFrame(ROWS,columns=COLUMNS)
-        if discipline!="Todas":
-            table=table[table["Disciplina"]==discipline].reset_index(drop=True)
-        st.data_editor(table,hide_index=True,width="stretch",disabled=["Código","Disciplina","Partida","Unidad","Total USD ilustrativo"],key=f"editor_{project}_{discipline}",
-            column_config={"Cantidad":st.column_config.NumberColumn(min_value=0),"P. unitario USD":st.column_config.NumberColumn(min_value=0,format="dollar"),"Total USD ilustrativo":st.column_config.NumberColumn(format="dollar")})
-        st.caption("Cambios temporales de la sesión. No se guardan ni se comparten con otros usuarios.")
-    with indirects:
-        placeholder("Costos indirectos","Pendiente de definir la estructura, bases y fórmulas con el instructivo.")
-        st.dataframe(pd.DataFrame({"Concepto":["Ingeniería","Administración","Contingencia","Otros"],"Base de cálculo":["Por definir"]*4,"Monto USD":[None]*4}),hide_index=True,width="stretch")
-    with assumptions:
-        st.subheader("Bases de la estimación")
-        st.text_input("Nombre del escenario",value="Escenario de prueba",key=f"scenario_{project}")
-        st.text_area("Supuestos y observaciones",placeholder="Introduce únicamente información ficticia.",key=f"notes_{project}")
-        st.caption("Campos demostrativos de sesión; no existe almacenamiento persistente.")
+                st.subheader("Resumen por concepto")
+                df = pd.DataFrame(INDIRECT_ROWS, columns=["Código","Concepto","Total USD"])
+                st.dataframe(df, hide_index=True, width="stretch",
+                             column_config={"Total USD":st.column_config.NumberColumn(format="dollar")})
+                st.markdown(f'<div class="capex-total"><span>TOTAL COSTOS INDIRECTOS</span><span>{usd(INDIRECT_TOTAL)}</span></div>',unsafe_allow_html=True)
+                st.caption("La contingencia se presenta por separado en Area Summary.")
+        elif view == "partidas":
+            st.title("Registro de partidas")
+            st.caption(f"{project} · Revisión 00 · Moneda USD · Ejemplo de ingreso")
+            st.caption("Edición demostrativa de cantidades y precios. No se recalculan los resúmenes.")
+            discipline=st.selectbox("Filtrar por disciplina",["Todas"]+sorted(SUMMARY["Disciplina"].tolist()))
+            table=pd.DataFrame(ROWS,columns=COLUMNS)
+            if discipline!="Todas":
+                table=table[table["Disciplina"]==discipline].reset_index(drop=True)
+            st.data_editor(table,hide_index=True,width="stretch",disabled=["Código","Disciplina","Partida","Unidad","Total USD ilustrativo"],key=f"editor_{project}_{discipline}",
+                column_config={"Cantidad":st.column_config.NumberColumn(min_value=0),"P. unitario USD":st.column_config.NumberColumn(min_value=0,format="dollar"),"Total USD ilustrativo":st.column_config.NumberColumn(format="dollar")})
+            st.caption("Cambios temporales de la sesión. No se guardan ni se comparten con otros usuarios.")
+        elif view == "bases":
+            st.title("Bases y supuestos")
+            context()
+            with st.container(border=True):
+                st.dataframe(pd.DataFrame({"Concepto":["Escenario","Moneda","Revisión","Método"],
+                    "Referencia":["Escenario de prueba","USD","00","Pendiente de definición con el instructivo"]}),hide_index=True,width="stretch")
 
 elif page == "Análisis":
     st.title("Análisis económico")
