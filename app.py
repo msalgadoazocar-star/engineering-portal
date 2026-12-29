@@ -2,7 +2,6 @@
 import streamlit as st
 import pandas as pd
 import altair as alt
-from urllib.parse import urlencode
 from html import escape
 
 st.set_page_config(page_title="Engineering Portal", page_icon=":material/domain:", layout="wide", initial_sidebar_state="expanded")
@@ -76,6 +75,41 @@ INDIRECT_ROWS = [
     ("CI-05", "Administración de proyecto", 35000),
     ("CI-06", "Otros", 10000),
 ]
+# Partidas ficticias, agrupadas por los seis conceptos del Area Summary.
+INDIRECT_DETAILS = [
+    ("Fletes y seguros", 15000, [
+        ("Equipos importados (flete y seguro)", 10000),
+        ("Transporte terrestre nacional (flete)", 5000),
+    ]),
+    ("Permisos", 10000, [
+        ("Solicitud y tramitación para transformador", 1000),
+        ("Declaración TE1 de instalaciones eléctricas interiores", 1500),
+        ("Permiso en Dirección de Obras", 1000),
+        ("Permiso de edificación de obra nueva", 3000),
+        ("Permiso de demolición", 500),
+        ("Expediente de permiso de edificación (proyecto estructural)", 1800),
+        ("Arancel de proyecto sanitario", 200),
+        ("Recepción sanitaria", 200),
+        ("Elaboración de proyecto sanitario", 800),
+    ]),
+    ("Estudios complementarios", 5000, [
+        ("Estudios geotécnicos / mecánica de suelos / calicatas", 3000),
+        ("Análisis físico-bioquímico del agua", 1200),
+        ("Prueba de bombeo", 800),
+    ]),
+    ("Ingeniería", 35000, [
+        ("Ingeniería de detalle local", 35000),
+    ]),
+    ("Administración de proyecto", 35000, [
+        ("Administración y oficinas temporales", 5000),
+        ("Administración de ingeniería, adquisiciones y construcción", 30000),
+    ]),
+    ("Otros", 10000, [
+        ("Instalación de faena", 7000),
+        ("Repuestos", 3000),
+    ]),
+]
+
 
 def number(value):
     return f"{value:,}".replace(",", ".")
@@ -150,6 +184,17 @@ h1,h2,h3 {color:#153044;letter-spacing:-.035em;}
 .area-table td:last-child {text-align:center;width:34px;}
 .area-table a.detail-link {display:inline-flex;align-items:center;justify-content:center;border:1px solid #a8bac8;border-radius:5px;color:#153044;text-decoration:none;width:25px;height:19px;font-size:16px;line-height:1;background:#fff;}
 .area-table a.detail-link:hover,.area-table a.detail-link:focus {background:#d7e8e6;color:#0f766e;outline:1px solid #0f766e;}
+
+.table-heading {font-size:14px;line-height:20px;font-weight:650;margin:0 0 9px;}
+.st-key-indirect_detail [data-testid="stVerticalBlock"] {gap:0.5rem;}
+.st-key-indirect_detail [data-testid="stMarkdownContainer"] p {margin:0;}
+.st-key-indirect_detail [data-testid="stVerticalBlockBorderWrapper"] {padding:0.45rem 0.75rem;}
+.indirect-table th:first-child {width:8%;}
+.indirect-table th:nth-child(3) {width:9%;}
+.indirect-table th:last-child {width:15%;}
+.indirect-table td:nth-child(3) {text-align:center;}
+.indirect-table td.indirect-child {padding-left:26px;}
+.indirect-table .indirect-group td {background:#e3edf0;font-weight:700;color:#153044;}
 </style>
 """, unsafe_allow_html=True)
 
@@ -159,18 +204,54 @@ if "page" not in st.session_state:
 if "capex_view" not in st.session_state:
     st.session_state.capex_view = "summary"
 
-# Las flechas de las filas de total abren la vista correspondiente en la misma pestaña.
-# Consumir los parámetros antes de crear los widgets conserva el contexto del proyecto.
-requested_view = st.query_params.get("capex")
-if requested_view in ("direct", "indirect"):
-    requested_project = st.query_params.get("project")
-    st.session_state.page = "CAPEX"
-    st.session_state.capex_view = requested_view
-    if requested_project in [item["Proyecto"] for item in PROJECTS]:
-        st.session_state.project = requested_project
-    del st.query_params["capex"]
-    if "project" in st.query_params:
-        del st.query_params["project"]
+# Las flechas son botones internos. Envían un evento al mismo WebSocket
+# de Streamlit, sin navegar a otra URL ni reiniciar la sesión.
+AREA_CSS = """
+:host {display:block;font-family:inherit;color:#153044;}
+.table-heading {font-size:14px;line-height:20px;font-weight:650;margin:0 0 8px;}
+.sys-scroll {overflow-x:auto;}
+.sys-table {width:100%;border-collapse:collapse;font-size:12.5px;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.sys-table th {background:#e8eef3;color:#153044;border:1px solid #dce5eb;padding:4px 7px;text-align:center;}
+.sys-table td {padding:3px 7px;border:1px solid #dce5eb;text-align:right;}
+.sys-table td:nth-child(-n+2) {text-align:left;}
+.sys-table tbody tr:nth-child(even) {background:#f6f8fa;}
+.area-table .section td {background:#edf2f5;color:#153044;font-weight:700;text-align:center;}
+.area-table .subtotal td {background:#e3edf0;color:#153044;font-weight:700;}
+.area-table .combined td {background:#e6efe6;color:#24573e;font-weight:700;}
+.area-table .project-total td {background:#edf3f5;color:#153044;font-weight:700;}
+.area-table .grand-total td {background:#153044;color:#fff;font-weight:750;padding:6px 7px;}
+.area-table td:last-child {text-align:center;width:34px;}
+.detail-link {display:inline-flex;align-items:center;justify-content:center;border:1px solid #a8bac8;border-radius:5px;color:#153044;width:25px;height:19px;font-size:16px;line-height:1;background:#fff;cursor:pointer;padding:0;}
+.detail-link:hover,.detail-link:focus-visible {background:#d7e8e6;color:#0f766e;outline:1px solid #0f766e;}
+"""
+AREA_JS = """
+export default function(component) {
+    const { data, parentElement, setTriggerValue } = component;
+    const root = parentElement.querySelector('.area-root');
+    root.innerHTML = typeof data === 'string' ? data : '';
+    const handler = (event) => {
+        const button = event.target.closest('button[data-view]');
+        if (!button || !root.contains(button)) return;
+        event.preventDefault();
+        const target = button.dataset.view;
+        if (target === 'direct' || target === 'indirect') {
+            setTriggerValue('navigate', target);
+        }
+    };
+    root.addEventListener('click', handler);
+    return () => root.removeEventListener('click', handler);
+}
+"""
+area_table_component = st.components.v2.component(
+    "engineering_area_table", html='<div class="area-root"></div>',
+    css=AREA_CSS, js=AREA_JS,
+)
+
+def on_area_navigation():
+    event = st.session_state.get("area_navigation", {})
+    target = event.get("navigate")
+    if target in ("direct", "indirect"):
+        set_capex_view(target)
 
 def go(page):
     st.session_state.page = page
@@ -187,7 +268,7 @@ with st.sidebar:
     st.markdown("**Usuario 01**")
     st.caption("Perfil de demostración · Sin autenticación")
 
-if not (page == "CAPEX" and st.session_state.capex_view in ("direct", "summary")):
+if not (page == "CAPEX" and st.session_state.capex_view in ("direct", "summary", "indirect")):
     st.markdown('<div class="eyebrow">Engineering Portal / V0.1 Alpha</div>', unsafe_allow_html=True)
     st.caption("Ambiente de pruebas · Datos ficticios · Sin conexión a información corporativa")
 
@@ -249,14 +330,12 @@ elif page == "CAPEX":
                 st.markdown(f'<div class="direct-total"><small>CAPEX total</small><strong>{DEMO_TOTAL}</strong></div>',unsafe_allow_html=True)
             context()
             with st.container(border=True, gap="small"):
-                st.markdown("**Resumen por contratos y costos indirectos**")
                 header = """<thead><tr><th rowspan="2">Contrato</th><th rowspan="2">Descripción</th>
                 <th colspan="2">Compras directas</th><th>Compras contratista</th>
                 <th colspan="2">Construcción</th><th rowspan="2">Total USD</th><th rowspan="2">%</th><th rowspan="2" title="Ver detalle"></th></tr>
                 <tr><th>Foráneo USD</th><th>Local USD</th><th>Local USD</th><th>Costo USD</th><th>HH</th></tr></thead>"""
                 def link_to(target, label):
-                    query = escape(urlencode({"capex":target, "project":project}), quote=True)
-                    return f'<a class="detail-link" href="?{query}" target="_self" aria-label="{label}" title="{label}">→</a>'
+                    return f'<button type="button" class="detail-link" data-view="{target}" aria-label="{label}" title="{label}">→</button>'
                 def area_row(values, css="", target=None, link_label=""):
                     cells = "".join(f"<td>{number(v) if isinstance(v,int) else escape(str(v))}</td>" for v in values)
                     return f'<tr class="{css}">' + cells + "<td>" + (link_to(target,link_label) if target else "") + "</td></tr>"
@@ -275,7 +354,9 @@ elif page == "CAPEX":
                 table_rows += money_row("TOTAL COSTOS DEL PROYECTO",PROJECT_TOTAL,"project-total")
                 table_rows += money_row("TOTAL COSTOS EQUIPAMIENTOS I+D",RD_TOTAL)
                 table_rows += money_row("CAPEX TOTAL",1000000,"grand-total")
-                st.markdown('<div class="sys-scroll"><table class="sys-table area-table">'+header+"<tbody>"+table_rows+"</tbody></table></div>",unsafe_allow_html=True)
+                markup = ('<div class="table-heading">Resumen por contratos y costos indirectos</div>'
+                          '<div class="sys-scroll"><table class="sys-table area-table">'+header+"<tbody>"+table_rows+"</tbody></table></div>")
+                area_table_component(key="area_navigation",data=markup,on_navigate_change=on_area_navigation)
                 st.caption("Datos de demostración · Importes estáticos; sin motor de cálculo.")
             a,b = st.columns(2)
             with a:
@@ -285,7 +366,7 @@ elif page == "CAPEX":
                 st.button("Bases y supuestos", icon=":material/description:", key="open_bases",
                           on_click=set_capex_view, args=("bases",), width="stretch")
     else:
-        if view != "direct":
+        if view not in ("direct", "indirect"):
             st.button("Volver a Area Summary", icon=":material/arrow_back:", key="back_summary",
                       on_click=reset_capex_view)
         if view == "direct":
@@ -300,29 +381,41 @@ elif page == "CAPEX":
                     st.markdown(f'<div class="direct-total"><small>Total costos directos</small><strong>{usd(DIRECT_TOTAL)}</strong></div>',unsafe_allow_html=True)
                 context()
                 with st.container(border=True, gap="small"):
-                    st.markdown("**Resumen por sistema (SYS)**")
                     header = """<thead><tr><th rowspan="2">SYS</th><th rowspan="2">Descripción</th>
                     <th colspan="2">Compras directas</th><th>Compras contratista</th>
                     <th colspan="2">Construcción</th><th rowspan="2">Total USD</th><th rowspan="2">%</th></tr>
                     <tr><th>Foráneo USD</th><th>Local USD</th><th>Local USD</th><th>Costo USD</th><th>HH</th></tr></thead>"""
                     def html_row(values):
                         return "<tr>" + "".join(f"<td>{number(v) if isinstance(v,int) else v}</td>" for v in values) + "</tr>"
-                    markup = ('<div class="sys-scroll"><table class="sys-table">' + header + "<tbody>"
+                    markup = ('<div class="table-heading">Resumen por sistema (SYS)</div>'
+                              '<div class="sys-scroll"><table class="sys-table">' + header + "<tbody>"
                               + "".join(html_row(r) for r in SYS_ROWS) + "</tbody><tfoot>"
                               + html_row(SYS_TOTAL) + "</tfoot></table></div>")
                     st.markdown(markup, unsafe_allow_html=True)
                     st.caption("Datos de demostración · Importes, HH y porcentajes ficticios.")
         elif view == "indirect":
-            st.title("Costos indirectos")
-            context()
-            st.metric("Total costos indirectos", usd(INDIRECT_TOTAL))
-            with st.container(border=True):
-                st.subheader("Resumen por concepto")
-                df = pd.DataFrame(INDIRECT_ROWS, columns=["Código","Concepto","Total USD"])
-                st.dataframe(df, hide_index=True, width="stretch",
-                             column_config={"Total USD":st.column_config.NumberColumn(format="dollar")})
-                st.markdown(f'<div class="capex-total"><span>TOTAL COSTOS INDIRECTOS</span><span>{usd(INDIRECT_TOTAL)}</span></div>',unsafe_allow_html=True)
-                st.caption("La contingencia se presenta por separado en Area Summary.")
+            with st.container(key="indirect_detail", gap="small"):
+                back, title, total = st.columns([1.0, 4.5, 2.3], vertical_alignment="center")
+                with back:
+                    st.button("Volver", icon=":material/arrow_back:", key="back_summary",
+                              help="Volver a Area Summary", on_click=reset_capex_view, width="stretch")
+                with title:
+                    st.markdown('<h1 class="direct-title" style="padding:0;margin:0;font-size:30px;">Costos indirectos</h1>', unsafe_allow_html=True)
+                with total:
+                    st.markdown(f'<div class="direct-total"><small>Total costos indirectos</small><strong>{usd(INDIRECT_TOTAL)}</strong></div>',unsafe_allow_html=True)
+                context()
+                with st.container(border=True, gap="small"):
+                    header = '<thead><tr><th>SYS</th><th>Descripción</th><th>Unidad</th><th>Total USD</th></tr></thead>'
+                    body = ""
+                    for group, group_total, children in INDIRECT_DETAILS:
+                        body += f'<tr class="indirect-group"><td></td><td>{escape(group)}</td><td></td><td>{number(group_total)}</td></tr>'
+                        for label, cost in children:
+                            body += f'<tr><td></td><td class="indirect-child">{escape(label)}</td><td>gl</td><td>{number(cost)}</td></tr>'
+                    footer = f'<tfoot><tr><td></td><td>SUBTOTAL COSTOS INDIRECTOS</td><td></td><td>{number(INDIRECT_TOTAL)}</td></tr></tfoot>'
+                    markup = ('<div class="table-heading">Detalle por concepto</div>'
+                              '<div class="sys-scroll"><table class="sys-table indirect-table">' + header + "<tbody>" + body + "</tbody>" + footer + "</table></div>")
+                    st.markdown(markup,unsafe_allow_html=True)
+                    st.caption("Datos ficticios · La contingencia se presenta por separado en Area Summary.")
         elif view == "partidas":
             st.title("Registro de partidas")
             st.caption(f"{project} · Revisión 00 · Moneda USD · Ejemplo de ingreso")
