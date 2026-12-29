@@ -30,12 +30,30 @@ DIRECT_TOTAL = 860000
 INDIRECT_TOTAL = 110000
 SUBTOTAL = 970000
 CONTINGENCY = 30000
+# Catálogo genérico de sistemas; únicamente la taxonomía se toma como referencia.
+# Importes, HH y porcentajes son ficticios y se mantienen fijos.
 SYS_ROWS = [
-    ("10", "Civil", 0, 10000, 28000, 100000, 2400, 138000, "16,05%"),
-    ("50", "Mecánica", 360000, 20000, 12000, 40000, 400, 432000, "50,23%"),
-    ("70", "Montaje", 0, 0, 27000, 100000, 1600, 127000, "14,77%"),
+    ("10", "Mov. de tierras / Obras civiles", 0, 10000, 28000, 100000, 2400, 138000, "16,05%"),
+    ("20", "Estanques, revestimientos", 0, 0, 0, 0, 0, 0, "0,00%"),
+    ("40", "Demolición, desarme y remoción de equipos", 0, 0, 0, 0, 0, 0, "0,00%"),
+    ("50", "Equipos mecánicos", 360000, 0, 0, 0, 0, 360000, "41,86%"),
+    ("51", "Motores", 0, 0, 0, 0, 0, 0, "0,00%"),
+    ("52", "Paquete de equipamiento - EPS", 0, 0, 0, 0, 0, 0, "0,00%"),
+    ("53", "Paquete de equipamiento - EPC", 0, 0, 0, 0, 0, 0, "0,00%"),
+    ("54", "Descuentos (EPS o EPC)", 0, 0, 0, 0, 0, 0, "0,00%"),
+    ("60", "EPS: supervisión, comisionamiento y puesta en marcha", 0, 0, 0, 0, 0, 0, "0,00%"),
+    ("70", "Estructuras", 0, 0, 0, 100000, 1600, 100000, "11,63%"),
+    ("81", "Protección al fuego", 0, 0, 0, 0, 0, 0, "0,00%"),
+    ("84", "HVAC (Building)", 0, 0, 0, 0, 0, 0, "0,00%"),
+    ("88", "Comunicaciones", 0, 0, 0, 0, 0, 0, "0,00%"),
+    ("89", "Iluminación", 0, 0, 0, 0, 0, 0, "0,00%"),
+    ("93", "Cañerías y aislación de cañerías", 0, 20000, 12000, 40000, 400, 72000, "8,37%"),
     ("94", "Electricidad", 85000, 10000, 6000, 20000, 400, 121000, "14,07%"),
-    ("95", "Instrumentación", 20000, 10000, 2000, 10000, 200, 42000, "4,88%"),
+    ("95", "Instrumentación y control", 20000, 10000, 2000, 10000, 200, 42000, "4,88%"),
+    ("96", "Equipamiento de producción", 0, 0, 0, 0, 0, 0, "0,00%"),
+    ("97", "Aislación", 0, 0, 0, 0, 0, 0, "0,00%"),
+    ("98", "Arquitectura", 0, 0, 0, 0, 0, 0, "0,00%"),
+    ("100", "Gastos generales y costo indirecto empresa montajista", 0, 0, 27000, 0, 0, 27000, "3,14%"),
 ]
 SYS_TOTAL = ("", "TOTAL COSTOS DIRECTOS", 465000, 50000, 75000, 270000, 5000, 860000, "100,00%")
 INDIRECT_ROWS = [
@@ -90,12 +108,21 @@ h1,h2,h3 {color:#153044;letter-spacing:-.035em;}
 .capex-total {display:flex;justify-content:space-between;align-items:center;gap:12px;background:#153044;color:white;padding:18px 20px;border-radius:9px;font-weight:700;font-size:1.1rem;}
 .capex-total span:last-child {font-size:1.35rem;white-space:nowrap;}
 .sys-scroll {overflow-x:auto;}
-.sys-table {width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap;}
-.sys-table th {background:#e8eef3;color:#153044;border:1px solid #dce5eb;padding:10px 8px;text-align:center;}
-.sys-table td {padding:12px 9px;border-bottom:1px solid #dce5eb;text-align:right;}
+.sys-table {width:100%;border-collapse:collapse;font-size:12.5px;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.sys-table th {background:#e8eef3;color:#153044;border:1px solid #dce5eb;padding:4px 7px;text-align:center;}
+.sys-table td {padding:3px 7px;border:1px solid #dce5eb;text-align:right;}
 .sys-table td:nth-child(-n+2) {text-align:left;}
 .sys-table tbody tr:nth-child(even) {background:#f6f8fa;}
-.sys-table tfoot td {background:#e3edf0;font-weight:700;color:#153044;}
+.sys-table tfoot td {background:#e3edf0;font-weight:700;color:#153044;padding:5px 7px;}
+.direct-title {font-size:30px;line-height:1.15;font-weight:760;letter-spacing:-.035em;color:#153044;margin:0;}
+.direct-total {text-align:right;color:#16704b;line-height:1.1;}
+.direct-total strong {font-size:24px;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.direct-total small {display:block;font-size:12px;font-weight:600;margin-bottom:4px;}
+.st-key-direct_detail [data-testid="stVerticalBlock"] {gap:0.5rem;}
+.st-key-direct_detail [data-testid="stMarkdownContainer"] p {margin:0;}
+.st-key-direct_detail [data-testid="stVerticalBlockBorderWrapper"] {padding:0.45rem 0.75rem;}
+.st-key-direct_detail [data-testid="stHeading"] h3 {font-size:18px;margin:0;padding:0;}
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -120,8 +147,9 @@ with st.sidebar:
     st.markdown("**Usuario 01**")
     st.caption("Perfil de demostración · Sin autenticación")
 
-st.markdown('<div class="eyebrow">Engineering Portal / V0.1 Alpha</div>', unsafe_allow_html=True)
-st.caption("Ambiente de pruebas · Datos ficticios · Sin conexión a información corporativa")
+if not (page == "CAPEX" and st.session_state.capex_view == "direct"):
+    st.markdown('<div class="eyebrow">Engineering Portal / V0.1 Alpha</div>', unsafe_allow_html=True)
+    st.caption("Ambiente de pruebas · Datos ficticios · Sin conexión a información corporativa")
 
 def project_table():
     st.dataframe(pd.DataFrame(PROJECTS), hide_index=True, width="stretch")
@@ -207,26 +235,33 @@ elif page == "CAPEX":
             st.button("Bases y supuestos", icon=":material/description:", key="open_bases",
                       on_click=set_capex_view, args=("bases",), width="stretch")
     else:
-        st.button("Volver a Area Summary", icon=":material/arrow_back:", key="back_summary",
-                  on_click=reset_capex_view)
+        if view != "direct":
+            st.button("Volver a Area Summary", icon=":material/arrow_back:", key="back_summary",
+                      on_click=reset_capex_view)
         if view == "direct":
-            st.title("Costos directos")
-            context()
-            st.metric("Total costos directos", usd(DIRECT_TOTAL))
-            with st.container(border=True):
-                st.subheader("Resumen por sistema (SYS)")
-                # HTML de consulta con encabezados agrupados; datos locales fijos.
-                header = """<thead><tr><th rowspan="2">SYS</th><th rowspan="2">Descripción</th>
-                <th colspan="2">Compras directas</th><th>Compras contratista</th>
-                <th colspan="2">Construcción</th><th rowspan="2">Total USD</th><th rowspan="2">%</th></tr>
-                <tr><th>Foráneo USD</th><th>Local USD</th><th>Local USD</th><th>Costo USD</th><th>HH</th></tr></thead>"""
-                def html_row(values):
-                    return "<tr>" + "".join(f"<td>{number(v) if isinstance(v,int) else v}</td>" for v in values) + "</tr>"
-                markup = ('<div class="sys-scroll"><table class="sys-table">' + header + "<tbody>"
-                          + "".join(html_row(r) for r in SYS_ROWS) + "</tbody><tfoot>"
-                          + html_row(SYS_TOTAL) + "</tfoot></table></div>")
-                st.markdown(markup, unsafe_allow_html=True)
-                st.caption("Códigos SYS, distribución de compras, HH y porcentajes son ejemplos sin relación con proyectos reales.")
+            with st.container(key="direct_detail", gap="small"):
+                back, title, total = st.columns([1.0, 4.5, 2.3], vertical_alignment="center")
+                with back:
+                    st.button("Volver", icon=":material/arrow_back:", key="back_summary",
+                              help="Volver a Area Summary", on_click=reset_capex_view, width="stretch")
+                with title:
+                    st.markdown('<h1 class="direct-title" style="padding:0;margin:0;font-size:30px;">Costos directos</h1>', unsafe_allow_html=True)
+                with total:
+                    st.markdown(f'<div class="direct-total"><small>Total costos directos</small><strong>{usd(DIRECT_TOTAL)}</strong></div>',unsafe_allow_html=True)
+                context()
+                with st.container(border=True, gap="small"):
+                    st.markdown("**Resumen por sistema (SYS)**")
+                    header = """<thead><tr><th rowspan="2">SYS</th><th rowspan="2">Descripción</th>
+                    <th colspan="2">Compras directas</th><th>Compras contratista</th>
+                    <th colspan="2">Construcción</th><th rowspan="2">Total USD</th><th rowspan="2">%</th></tr>
+                    <tr><th>Foráneo USD</th><th>Local USD</th><th>Local USD</th><th>Costo USD</th><th>HH</th></tr></thead>"""
+                    def html_row(values):
+                        return "<tr>" + "".join(f"<td>{number(v) if isinstance(v,int) else v}</td>" for v in values) + "</tr>"
+                    markup = ('<div class="sys-scroll"><table class="sys-table">' + header + "<tbody>"
+                              + "".join(html_row(r) for r in SYS_ROWS) + "</tbody><tfoot>"
+                              + html_row(SYS_TOTAL) + "</tfoot></table></div>")
+                    st.markdown(markup, unsafe_allow_html=True)
+                    st.caption("Datos de demostración · Importes, HH y porcentajes ficticios.")
         elif view == "indirect":
             st.title("Costos indirectos")
             context()
