@@ -110,6 +110,38 @@ INDIRECT_DETAILS = [
     ]),
 ]
 
+# Catálogo PU ilustrativo en CLP; valores estáticos, no enlazados al CAPEX.
+# SYS, ESP, descripción, unidad, compra foránea, local, contratista,
+# equipos/herramientas, tarifa, HH, mano de obra, precio unitario.
+PU_GROUPS = [
+    ("COMUNICACIONES · 88", [
+        ("88","E","Canalización PVC","un",0,0,5000,100,13000,"0,50",6500,11600),
+        ("88","E","Caja de conexiones","un",0,0,18000,360,13000,"1,00",13000,31360),
+        ("88","E","Gabinete de comunicaciones","un",0,420000,0,0,13000,"4,00",52000,472000),
+        ("88","E","Cable de red industrial","m",0,1800,0,0,13000,"0,10",1300,3100),
+        ("88","E","Antena inalámbrica","un",0,95000,0,0,13000,"2,00",26000,121000),
+        ("88","E","Pruebas de comunicaciones","gl",0,0,0,0,13000,"8,00",104000,104000),
+    ]),
+    ("EQUIPAMIENTO DE PRODUCCIÓN · 96", [
+        ("96","M","Equipo de proceso","un",12000000,0,0,0,13000,"16,00",208000,12208000),
+        ("96","M","Compresor industrial","un",0,2900000,0,0,13000,"8,00",104000,3004000),
+        ("96","M","Secador de aire","un",0,900000,0,0,13000,"4,00",52000,952000),
+        ("96","M","Mesa de trabajo","un",0,250000,0,0,13000,"1,00",13000,263000),
+        ("96","M","Estantería metálica","un",0,160000,0,0,13000,"2,00",26000,186000),
+        ("96","M","Puesta en marcha y capacitación","gl",0,0,0,0,13000,"24,00",312000,312000),
+    ]),
+    ("INSTRUMENTACIÓN Y CONTROL · 95", [
+        ("95","E","Tablero de control","un",0,850000,0,0,13000,"8,00",104000,954000),
+        ("95","E","Sensor industrial","un",0,125000,0,0,13000,"2,00",26000,151000),
+        ("95","E","Configuración de control","gl",0,0,0,0,13000,"12,00",156000,156000),
+    ]),
+]
+# Rates & Totals, tabla de referencia. No constituyen tarifas reales.
+WAGE_ROWS = [
+    ("Tarifa de cuadrilla civil / hormigón",8000,2400,0,0,0,0,0,0,0,10400),
+    ("Tarifa de cuadrilla mecánica / electricidad y control",10000,3000,0,0,0,0,0,0,0,13000),
+]
+
 
 def number(value):
     return f"{value:,}".replace(",", ".")
@@ -221,6 +253,22 @@ h1,h2,h3 {color:#153044;letter-spacing:-.035em;}
 .indirect-table td:nth-child(3) {text-align:center;}
 .indirect-table td.indirect-child {padding-left:26px;}
 .indirect-table .indirect-group td {background:#e3edf0;font-weight:700;color:#153044;}
+
+.st-key-reference_detail [data-testid="stVerticalBlock"] {gap:0.5rem;}
+.st-key-reference_detail [data-testid="stMarkdownContainer"] p {margin:0;}
+.st-key-reference_detail [data-testid="stVerticalBlockBorderWrapper"] {padding:0.45rem 0.75rem;}
+.ref-params {display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;border:1px solid #dce5eb;background:#f6f8fa;padding:8px;border-radius:5px;}
+.ref-params div {padding:3px 7px;}
+.ref-params small {font-size:11.5px;color:#526a7b;display:block;}
+.ref-params strong {font-size:16px;color:#153044;}
+.ref-crew {display:flex;gap:12px;flex-wrap:wrap;padding:7px 0 0;font-size:12px;color:#526a7b;}
+.ref-crew b {color:#153044;margin-left:5px;}
+.ref-table .ref-group td {background:#e3edf0;color:#153044;font-weight:700;}
+.ref-table th {white-space:normal;min-width:55px;}
+.pu-table td:nth-child(3) {text-align:left;}
+.pu-table td:nth-child(4) {text-align:center;}
+.rate-table td:first-child {text-align:left;}
+.rate-table td:not(:first-child) {text-align:right;}
 </style>
 """, unsafe_allow_html=True)
 
@@ -299,7 +347,7 @@ with st.sidebar:
     st.markdown("**Usuario 01**")
     st.caption("Perfil de demostración · Sin autenticación")
 
-if not (page == "CAPEX" and st.session_state.capex_view in ("direct", "summary", "indirect")):
+if not (page == "CAPEX" and st.session_state.capex_view in ("direct", "summary", "indirect", "pu", "rates")):
     st.markdown('<div class="eyebrow">Engineering Portal / V0.1 Alpha</div>', unsafe_allow_html=True)
     st.caption("Ambiente de pruebas · Datos ficticios · Sin conexión a información corporativa")
 
@@ -389,15 +437,21 @@ elif page == "CAPEX":
                           '<div class="sys-scroll"><table class="sys-table area-table">'+header+"<tbody>"+table_rows+"</tbody></table></div>")
                 area_table_component(key="area_navigation",data=markup,on_navigate_change=on_area_navigation)
                 st.caption("Datos de demostración · Importes estáticos; sin motor de cálculo.")
-            a,b = st.columns(2)
+            a,b,c,d = st.columns(4)
             with a:
                 st.button("Registro de partidas", icon=":material/list_alt:", key="open_partidas",
                           on_click=set_capex_view, args=("partidas",), width="stretch")
             with b:
+                st.button("PU", icon=":material/price_check:", key="open_pu",
+                          on_click=set_capex_view, args=("pu",), width="stretch")
+            with c:
+                st.button("Rates & Totals", icon=":material/request_quote:", key="open_rates",
+                          on_click=set_capex_view, args=("rates",), width="stretch")
+            with d:
                 st.button("Bases y supuestos", icon=":material/description:", key="open_bases",
                           on_click=set_capex_view, args=("bases",), width="stretch")
     else:
-        if view not in ("direct", "indirect"):
+        if view not in ("direct", "indirect", "pu", "rates"):
             st.button("Volver a Area Summary", icon=":material/arrow_back:", key="back_summary",
                       on_click=reset_capex_view)
         if view == "direct":
@@ -447,6 +501,65 @@ elif page == "CAPEX":
                               '<div class="sys-scroll"><table class="sys-table indirect-table">' + header + "<tbody>" + body + "</tbody>" + footer + "</table></div>")
                     st.markdown(markup,unsafe_allow_html=True)
                     st.caption("Datos ficticios · La contingencia se presenta por separado en Area Summary.")
+        elif view in ("pu", "rates"):
+            with st.container(key="reference_detail",gap="small"):
+                back,title,unit = st.columns([1.0,4.5,2.3],vertical_alignment="center")
+                with back:
+                    st.button("Volver",icon=":material/arrow_back:",key="back_summary",
+                              help="Volver a Area Summary",on_click=reset_capex_view,width="stretch")
+                with title:
+                    heading = "PU · Precios unitarios" if view=="pu" else "Rates &amp; Totals"
+                    st.markdown(f'<h1 class="direct-title" style="padding:0;margin:0;font-size:30px;">{heading}</h1>',unsafe_allow_html=True)
+                with unit:
+                    units = "CLP / HH" if view=="rates" else "CLP"
+                    st.markdown(f'<div class="direct-total"><small>Moneda de referencia</small><strong>{units}</strong></div>',unsafe_allow_html=True)
+                st.caption(f"{project} · Revisión 00 · Datos ficticios · Solo consulta")
+                def cells(values):
+                    return "".join(f"<td>{number(x) if isinstance(x,int) else escape(str(x))}</td>" for x in values)
+                if view == "pu":
+                    with st.container(border=True,gap="small"):
+                        parameters = [
+                            ("Factor equipos y herramientas","2,00%"),
+                            ("Factor utilidad compras contratista","5,00%"),
+                            ("Dólar / CLP","1.000"),
+                            ("Euro / CLP","1.100"),
+                            ("UF / CLP","40.000"),
+                        ]
+                        factors = '<div class="ref-params">'+"".join(f'<div><small>{escape(k)}</small><strong>{escape(v)}</strong></div>' for k,v in parameters)+"</div>"
+                        crews = '<div class="ref-crew"><span>Civil (S) <b>10.400 CLP/HH</b></span><span>Mecánica (M) <b>13.000 CLP/HH</b></span><span>Electricidad / control (E) <b>13.000 CLP/HH</b></span></div>'
+                        st.markdown('<div class="table-heading">Parámetros de referencia</div>'+factors+crews,unsafe_allow_html=True)
+                    with st.container(border=True,gap="small"):
+                        header = """<thead><tr><th rowspan="2">CODE</th><th rowspan="2">ESP</th>
+                        <th rowspan="2">DESCRIPCIÓN</th><th rowspan="2">UNIDAD</th>
+                        <th colspan="2">DIRECT PURCHASE</th><th>CONTRACTOR PURCHASE</th>
+                        <th colspan="4">LABOR COST</th><th rowspan="2">PRECIO UNITARIO</th></tr>
+                        <tr><th>Foráneo</th><th>Local</th><th>Local</th><th>Equipos / herramientas</th>
+                        <th>Tarifa</th><th>HH</th><th>Mano de obra</th></tr></thead>"""
+                        body = ""
+                        for group,rows in PU_GROUPS:
+                            body += f'<tr class="ref-group"><td colspan="12">{escape(group)}</td></tr>'
+                            body += "".join("<tr>"+cells(r)+"</tr>" for r in rows)
+                        st.markdown('<div class="table-heading">Catálogo de precios unitarios</div>'
+                                    '<div class="sys-scroll"><table class="sys-table ref-table pu-table">'+header+"<tbody>"+body+"</tbody></table></div>",unsafe_allow_html=True)
+                        st.caption("Catálogo ilustrativo y parcial · Moneda CLP · Sin cálculo ni edición.")
+                else:
+                    with st.container(border=True,gap="small"):
+                        header = """<thead><tr><th rowspan="2">Disciplina</th><th rowspan="2">Base Rate</th>
+                        <th rowspan="2">Social Charges</th><th colspan="6">Additional Costs</th>
+                        <th rowspan="2">Small Tools</th><th rowspan="2">Total Direct Labor<br>CLP / HH</th></tr>
+                        <tr><th>Housing</th><th>Zone</th><th>Mob/Demob &amp; Travel</th><th>Food</th>
+                        <th>Consumables / Safety</th><th>Office Supplies</th></tr></thead>"""
+                        percentage_row = ("(% de la base)","—","30%","0%","0%","0%","0%","0%","0%","0%","—")
+                        body = '<tr class="ref-group">'+cells(percentage_row)+'</tr>'
+                        body += "".join("<tr>"+cells(row)+"</tr>" for row in WAGE_ROWS)
+                        st.markdown('<div class="table-heading">Table 1 · Labour Charge Out Rate — Direct Costs</div>'
+                                    '<div class="sys-scroll"><table class="sys-table ref-table rate-table">'+header+"<tbody>"+body+"</tbody></table></div>",unsafe_allow_html=True)
+                    with st.container(border=True,gap="small"):
+                        result_rows = [("TOTAL CIVIL WAGE RATE","10.400","10,40"),("TOTAL MECHANICAL WAGE RATE","13.000","13,00"),("Tarifa media de referencia","11.700","11,70")]
+                        body = "".join('<tr class="'+("ref-group" if i==2 else "")+'">'+cells(row)+'</tr>' for i,row in enumerate(result_rows))
+                        st.markdown('<div class="table-heading">Tarifas de referencia</div><div class="sys-scroll">'
+                                    '<table class="sys-table ref-table"><thead><tr><th>Concepto</th><th>CLP / HH</th><th>USD / HH</th></tr></thead><tbody>'+body+'</tbody></table></div>',unsafe_allow_html=True)
+                        st.caption("Valores estáticos con un dólar ficticio de CLP 1.000. Tabla 2 y motor de cálculo pendientes de definición.")
         elif view == "partidas":
             st.title("Registro de partidas")
             st.caption(f"{project} · Revisión 00 · Moneda USD · Ejemplo de ingreso")
