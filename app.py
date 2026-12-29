@@ -86,6 +86,39 @@ def next_contract_code(project):
 SYS_BY_ID = {r[0]: r for r in SYS_ROWS}
 UNITS = ["un", "gl", "m", "m²", "m³", "kg", "t", "HH", "l", "set"]
 CURRENCIES = ["USD", "CLP", "EUR", "UF"]
+
+# Cotizaciones inventadas para ensayar el flujo, nunca consultadas en Internet.
+FX_SAMPLES = (
+    {"USD": 1000, "EUR": 1100, "UF": 40000},
+    {"USD": 1010, "EUR": 1120, "UF": 40100},
+    {"USD": 990, "EUR": 1090, "UF": 40200},
+)
+FX_NAMES = {"USD": "Dólar estadounidense", "EUR": "Euro", "UF": "Unidad de fomento"}
+
+def fx_settings(project):
+    return st.session_state.get("project_fx", {}).get(project, {"sample": 0, "frozen": {}})
+
+def fx_reference(project):
+    return FX_SAMPLES[fx_settings(project)["sample"]]
+
+def fx_applied(project, currency):
+    frozen = fx_settings(project)["frozen"].get(currency)
+    return frozen["value"] if frozen is not None else fx_reference(project)[currency]
+
+def update_fx(project, action, currency=None):
+    projects = dict(st.session_state.get("project_fx", {}))
+    current = fx_settings(project)
+    updated = {"sample": current["sample"], "frozen": dict(current["frozen"])}
+    if action == "refresh":
+        updated["sample"] = (current["sample"] + 1) % len(FX_SAMPLES)
+    elif action == "freeze":
+        updated["frozen"][currency] = {"value": fx_reference(project)[currency],
+                                       "sample": current["sample"]}
+    elif action == "unfreeze":
+        updated["frozen"].pop(currency, None)
+    projects[project] = updated
+    st.session_state.project_fx = projects
+
 PART_COLUMNS = ["Descripción", "Cantidad", "Unidad", "Moneda", "Compra foránea",
                 "Compra local", "Compra contratista", "Construcción", "Manhours (USGC)",
                 "Horas hombre", "Total USD (ref.)"]
@@ -402,7 +435,7 @@ with st.sidebar:
     st.markdown("**Usuario 01**")
     st.caption("Perfil de demostración · Sin autenticación")
 
-if not (page == "CAPEX" and st.session_state.capex_view in ("direct", "summary", "indirect", "pu", "rates", "contract", "sys_detail")):
+if not (page == "CAPEX" and st.session_state.capex_view in ("direct", "summary", "indirect", "pu", "rates", "contract", "sys_detail", "bases")):
     st.markdown('<div class="eyebrow">Engineering Portal / V0.1 Alpha</div>', unsafe_allow_html=True)
     st.caption("Ambiente de pruebas · Datos ficticios · Sin conexión a información corporativa")
 
@@ -529,7 +562,7 @@ elif page == "CAPEX":
                 st.button("Bases y supuestos", icon=":material/description:", key="open_bases",
                           on_click=set_capex_view, args=("bases",), width="stretch")
     else:
-        if view not in ("direct", "indirect", "pu", "rates", "contract", "sys_detail"):
+        if view not in ("direct", "indirect", "pu", "rates", "contract", "sys_detail", "bases"):
             st.button("Volver a Area Summary", icon=":material/arrow_back:", key="back_summary",
                       on_click=reset_capex_view)
         if view == "direct":
@@ -687,9 +720,9 @@ elif page == "CAPEX":
                         parameters = [
                             ("Factor equipos y herramientas","2,00%"),
                             ("Factor utilidad compras contratista","5,00%"),
-                            ("Dólar / CLP","1.000"),
-                            ("Euro / CLP","1.100"),
-                            ("UF / CLP","40.000"),
+                            ("Dólar / CLP", number(fx_applied(project,"USD"))),
+                            ("Euro / CLP", number(fx_applied(project,"EUR"))),
+                            ("UF / CLP", number(fx_applied(project,"UF"))),
                         ]
                         factors = '<div class="ref-params">'+"".join(f'<div><small>{escape(k)}</small><strong>{escape(v)}</strong></div>' for k,v in parameters)+"</div>"
                         crews = '<div class="ref-crew"><span>Civil (S) <b>10.400 CLP/HH</b></span><span>Mecánica (M) <b>13.000 CLP/HH</b></span><span>Electricidad / control (E) <b>13.000 CLP/HH</b></span></div>'
@@ -707,7 +740,7 @@ elif page == "CAPEX":
                             body += "".join("<tr>"+cells(r)+"</tr>" for r in rows)
                         st.markdown('<div class="table-heading">Catálogo de precios unitarios</div>'
                                     '<div class="sys-scroll"><table class="sys-table ref-table pu-table">'+header+"<tbody>"+body+"</tbody></table></div>",unsafe_allow_html=True)
-                        st.caption("Catálogo ilustrativo y parcial · Moneda CLP · Sin cálculo ni edición.")
+                        st.caption("Catálogo ilustrativo y parcial · Moneda CLP · Las cotizaciones muestran la selección de Bases y supuestos; el catálogo aún no se recalcula.")
                 else:
                     with st.container(border=True,gap="small"):
                         header = """<thead><tr><th rowspan="2">Disciplina</th><th rowspan="2">Base Rate</th>
@@ -738,11 +771,64 @@ elif page == "CAPEX":
                 column_config={"Cantidad":st.column_config.NumberColumn(min_value=0),"P. unitario USD":st.column_config.NumberColumn(min_value=0,format="dollar"),"Total USD ilustrativo":st.column_config.NumberColumn(format="dollar")})
             st.caption("Cambios temporales de la sesión. No se guardan ni se comparten con otros usuarios.")
         elif view == "bases":
-            st.title("Bases y supuestos")
-            context()
-            with st.container(border=True):
-                st.dataframe(pd.DataFrame({"Concepto":["Escenario","Moneda","Revisión","Método"],
-                    "Referencia":["Escenario de prueba","USD","00","Pendiente de definición con el instructivo"]}),hide_index=True,width="stretch")
+            with st.container(key="reference_detail", gap="small"):
+                back, title, unit = st.columns([1.0,5.0,2.0], vertical_alignment="center")
+                with back:
+                    st.button("Volver", icon=":material/arrow_back:", key="back_summary",
+                              on_click=reset_capex_view, width="stretch")
+                with title:
+                    st.markdown('<h1 class="direct-title" style="padding:0;margin:0;font-size:30px;">Bases y supuestos</h1>', unsafe_allow_html=True)
+                with unit:
+                    st.markdown('<div class="direct-total"><small>Moneda del estimado</small><strong>USD</strong></div>', unsafe_allow_html=True)
+                st.caption(f"{project} · Revisión 00 · Datos ficticios · Parámetros de sesión")
+                with st.container(border=True, gap="small"):
+                    heading, refresh = st.columns([5,2], vertical_alignment="center")
+                    with heading:
+                        st.markdown('<div class="table-heading">Tipos de cambio</div>', unsafe_allow_html=True)
+                        st.caption(f"Fuente de demostración · Muestra {fx_settings(project)['sample']+1:02d}")
+                    with refresh:
+                        st.button("Actualizar referencias", icon=":material/refresh:", key="fx_refresh",
+                                  width="stretch", on_click=update_fx, args=(project,"refresh"),
+                                  help="Alterna entre cotizaciones ficticias para probar el comportamiento.")
+                    columns = [2.6,1.5,1.5,2.0,2.1]
+                    for col,label in zip(st.columns(columns), ("Moneda / unidad","Referencia CLP","Aplicado CLP","Modalidad","Acción")):
+                        col.markdown(f'<div style="background:#e8eef3;color:#153044;padding:6px;font-size:12px;font-weight:650;text-align:center;border-radius:3px;">{label}</div>', unsafe_allow_html=True)
+                    settings = fx_settings(project)
+                    for currency,name in FX_NAMES.items():
+                        frozen = settings["frozen"].get(currency)
+                        curr, reference, applied, status, action = st.columns(columns,vertical_alignment="center")
+                        with curr:
+                            st.markdown(f"**{currency}** · {name}")
+                        with reference:
+                            st.markdown(f'<div style="text-align:center;font-variant-numeric:tabular-nums;">{number(fx_reference(project)[currency])}</div>',unsafe_allow_html=True)
+                        with applied:
+                            st.markdown(f'<div style="text-align:center;font-weight:700;color:#16704b;font-variant-numeric:tabular-nums;">{number(fx_applied(project,currency))}</div>',unsafe_allow_html=True)
+                        with status:
+                            if frozen:
+                                st.markdown(f'<div style="font-size:13px;color:#936018;text-align:center;font-weight:600;">Congelado · Muestra {frozen["sample"]+1:02d}</div>',unsafe_allow_html=True)
+                            else:
+                                st.markdown('<div style="font-size:13px;color:#16704b;text-align:center;">Automático (simulado)</div>',unsafe_allow_html=True)
+                        with action:
+                            st.button("Descongelar" if frozen else "Congelar valor",
+                                      icon=":material/lock_open:" if frozen else ":material/lock:",
+                                      key=f"fx_toggle_{currency}",width="stretch",
+                                      on_click=update_fx,args=(project,"unfreeze" if frozen else "freeze",currency))
+                    st.caption("Valores por 1 USD, 1 EUR o 1 UF, expresados en CLP. Actualizar referencias no modifica los valores congelados. No hay consulta real ni conversión de importes todavía.")
+                with st.container(border=True,gap="small"):
+                    st.markdown('<div class="table-heading">Parámetros del estimado</div>',unsafe_allow_html=True)
+                    parameters = [
+                        ("Escenario","Estimado de demostración"),
+                        ("Moneda base","USD"),
+                        ("Revisión","00"),
+                        ("Equipos y herramientas","2,00%"),
+                        ("Utilidad compras contratista","5,00%"),
+                        ("Contingencia","USD 30.000 (referencia fija)"),
+                        ("Método de cálculo","Pendiente de implementación según instructivo"),
+                    ]
+                    body = "".join(f"<tr><td>{escape(k)}</td><td>{escape(v)}</td></tr>" for k,v in parameters)
+                    st.markdown('<div class="sys-scroll"><table class="sys-table ref-table"><thead><tr><th>Concepto</th><th>Referencia</th></tr></thead><tbody>'+body+'</tbody></table></div>',unsafe_allow_html=True)
+                    st.caption("Factores ilustrativos de solo consulta. La selección de cotizaciones se conserva por proyecto durante la sesión; sin persistencia ni motor de cálculo.")
+
 
 elif page == "Análisis":
     st.title("Análisis económico")
