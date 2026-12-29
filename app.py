@@ -131,8 +131,34 @@ st.markdown("""
 [data-testid="stSidebar"] {background:#142b3e;}
 [data-testid="stSidebar"] * {color:#f5f8fb;}
 [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p {color:#b4c6d3;}
-[data-testid="stSidebar"] [role="radiogroup"] label {border-radius:7px;padding:8px 10px;margin:2px 0;}
-[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {background:#285064;}
+/* Pestañas laterales: botones nativos, sin radios ni recarga del navegador. */
+.st-key-sidebar_nav [data-testid="stVerticalBlock"] {gap:3px;}
+.st-key-sidebar_nav [data-testid="stButton"] {margin:0;}
+.st-key-sidebar_nav button {
+    display:flex;justify-content:flex-start;align-items:center;text-align:left;
+    width:100%;min-height:35px;padding:7px 12px;
+    border:1px solid transparent;border-bottom:1px solid rgba(180,198,211,.12);
+    border-left:3px solid transparent;border-radius:5px;
+    background:transparent;color:#dbe7ef;font-size:13px;font-weight:400;line-height:1.25;
+    box-shadow:none;transition:background-color .12s ease,border-color .12s ease;
+}
+.st-key-sidebar_nav button [data-testid="stMarkdownContainer"] {width:100%;}
+.st-key-sidebar_nav button [data-testid="stMarkdownContainer"] p {
+    color:#dbe7ef;font-size:13px;font-weight:400;text-align:left;line-height:1.25;
+    margin:0;letter-spacing:.01em;
+}
+.st-key-sidebar_nav button:hover {
+    background:#203f53;border-color:transparent;border-left-color:#43877f;color:#fff;
+}
+.st-key-sidebar_nav button[data-testid="stBaseButton-primary"],
+.st-key-sidebar_nav button[kind="primary"] {
+    background:#285064;border:1px solid #30596c;border-left:3px solid #34b6a5;color:#f5f8fb;
+}
+.st-key-sidebar_nav button[data-testid="stBaseButton-primary"] p,
+.st-key-sidebar_nav button[kind="primary"] p {color:#f5f8fb;font-weight:400;}
+.st-key-sidebar_nav button:focus-visible {outline:2px solid #34b6a5;outline-offset:1px;}
+[data-testid="stSidebar"] hr {margin:0.75rem 0;border-color:rgba(180,198,211,.18);}
+
 [data-testid="stSidebar"] [data-testid="stSelectbox"] * {color:#153044;}
 [data-testid="stSidebar"] [data-testid="stSelectbox"] label p {color:#b4c6d3;}
 [data-testid="stSidebar"] button[kind="header"] {color:#f5f8fb;}
@@ -260,7 +286,12 @@ def go(page):
 with st.sidebar:
     st.markdown('<div class="brand"><div class="brandmark">EP</div><div><div class="brandname">Engineering<br>Portal</div><div class="brandversion">V0.1 Alpha</div></div></div>', unsafe_allow_html=True)
     st.caption("ESPACIO DE TRABAJO")
-    page = st.radio("Navegación", PAGES, key="page", label_visibility="collapsed", on_change=reset_capex_view)
+    page = st.session_state.page
+    with st.container(key="sidebar_nav", gap=None):
+        for entry in PAGES:
+            st.button(entry, key=f"nav_{entry}", width="stretch",
+                      type="primary" if entry == page else "secondary",
+                      on_click=go, args=(entry,))
     st.divider()
     st.caption("Proyecto activo")
     project = st.selectbox("Proyecto activo", [p["Proyecto"] for p in PROJECTS], key="project", label_visibility="collapsed")
