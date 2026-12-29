@@ -2,6 +2,8 @@
 import streamlit as st
 import pandas as pd
 import altair as alt
+from urllib.parse import urlencode
+from html import escape
 
 st.set_page_config(page_title="Engineering Portal", page_icon=":material/domain:", layout="wide", initial_sidebar_state="expanded")
 
@@ -30,6 +32,16 @@ DIRECT_TOTAL = 860000
 INDIRECT_TOTAL = 110000
 SUBTOTAL = 970000
 CONTINGENCY = 30000
+PROJECT_TOTAL = 1000000
+RD_TOTAL = 0
+# Contratos genéricos y valores estáticos, coherentes con el resumen SYS.
+CONTRACT_ROWS = [
+    ("001", "Obras tempranas - obras civiles", 0, 10000, 28000, 100000, 2400, 138000, "16,05%"),
+    ("002", "Obras tempranas - conexión eléctrica", 85000, 10000, 6000, 20000, 400, 121000, "14,07%"),
+    ("003", "Contrato EPS - paquete A", 360000, 0, 0, 0, 0, 360000, "41,86%"),
+    ("004", "Contrato EPS - paquetes B y C", 20000, 10000, 2000, 10000, 200, 42000, "4,88%"),
+    ("005", "Contrato general - BOP", 0, 20000, 39000, 140000, 2000, 199000, "23,14%"),
+]
 # Catálogo genérico de sistemas; únicamente la taxonomía se toma como referencia.
 # Importes, HH y porcentajes son ficticios y se mantienen fijos.
 SYS_ROWS = [
@@ -57,9 +69,12 @@ SYS_ROWS = [
 ]
 SYS_TOTAL = ("", "TOTAL COSTOS DIRECTOS", 465000, 50000, 75000, 270000, 5000, 860000, "100,00%")
 INDIRECT_ROWS = [
-    ("CI-01", "Ingeniería y gestión", 50000),
-    ("CI-02", "Administración de obra", 40000),
-    ("CI-03", "Otros costos indirectos", 20000),
+    ("CI-01", "Fletes", 15000),
+    ("CI-02", "Permisos", 10000),
+    ("CI-03", "Estudios complementarios", 5000),
+    ("CI-04", "Ingeniería", 35000),
+    ("CI-05", "Administración de proyecto", 35000),
+    ("CI-06", "Otros", 10000),
 ]
 
 def number(value):
@@ -123,6 +138,18 @@ h1,h2,h3 {color:#153044;letter-spacing:-.035em;}
 .st-key-direct_detail [data-testid="stVerticalBlockBorderWrapper"] {padding:0.45rem 0.75rem;}
 .st-key-direct_detail [data-testid="stHeading"] h3 {font-size:18px;margin:0;padding:0;}
 
+/* Tabla principal con la misma densidad visual de Costos directos. */
+.st-key-area_summary [data-testid="stVerticalBlock"] {gap:0.5rem;}
+.st-key-area_summary [data-testid="stMarkdownContainer"] p {margin:0;}
+.st-key-area_summary [data-testid="stVerticalBlockBorderWrapper"] {padding:0.45rem 0.75rem;}
+.area-table .section td {background:#edf2f5;color:#153044;font-weight:700;text-align:left;}
+.area-table .subtotal td {background:#e3edf0;color:#153044;font-weight:700;}
+.area-table .combined td {background:#e6efe6;color:#24573e;font-weight:700;}
+.area-table .project-total td {background:#edf3f5;color:#153044;font-weight:700;}
+.area-table .grand-total td {background:#153044;color:#fff;font-weight:750;padding:6px 7px;}
+.area-table td:last-child {text-align:center;width:34px;}
+.area-table a.detail-link {display:inline-flex;align-items:center;justify-content:center;border:1px solid #a8bac8;border-radius:5px;color:#153044;text-decoration:none;width:25px;height:19px;font-size:16px;line-height:1;background:#fff;}
+.area-table a.detail-link:hover,.area-table a.detail-link:focus {background:#d7e8e6;color:#0f766e;outline:1px solid #0f766e;}
 </style>
 """, unsafe_allow_html=True)
 
@@ -131,6 +158,19 @@ if "page" not in st.session_state:
 
 if "capex_view" not in st.session_state:
     st.session_state.capex_view = "summary"
+
+# Las flechas de las filas de total abren la vista correspondiente en la misma pestaña.
+# Consumir los parámetros antes de crear los widgets conserva el contexto del proyecto.
+requested_view = st.query_params.get("capex")
+if requested_view in ("direct", "indirect"):
+    requested_project = st.query_params.get("project")
+    st.session_state.page = "CAPEX"
+    st.session_state.capex_view = requested_view
+    if requested_project in [item["Proyecto"] for item in PROJECTS]:
+        st.session_state.project = requested_project
+    del st.query_params["capex"]
+    if "project" in st.query_params:
+        del st.query_params["project"]
 
 def go(page):
     st.session_state.page = page
@@ -147,7 +187,7 @@ with st.sidebar:
     st.markdown("**Usuario 01**")
     st.caption("Perfil de demostración · Sin autenticación")
 
-if not (page == "CAPEX" and st.session_state.capex_view == "direct"):
+if not (page == "CAPEX" and st.session_state.capex_view in ("direct", "summary")):
     st.markdown('<div class="eyebrow">Engineering Portal / V0.1 Alpha</div>', unsafe_allow_html=True)
     st.caption("Ambiente de pruebas · Datos ficticios · Sin conexión a información corporativa")
 
@@ -200,40 +240,50 @@ elif page == "CAPEX":
     def context():
         st.caption(f"{project} · Revisión 00 · Moneda USD · Datos ficticios · Solo consulta")
 
-    def summary_line(label, value, target=None):
-        left, amount, arrow = st.columns([5, 3, 0.8], vertical_alignment="center")
-        with left:
-            st.markdown(f'<div class="capex-label">{label}</div>', unsafe_allow_html=True)
-        with amount:
-            st.markdown(f'<div class="capex-amount">{number(value)}</div>', unsafe_allow_html=True)
-        if target:
-            with arrow:
-                st.button("→", key=f"detail_{target}", help=f"Ver detalle: {label}",
-                          on_click=set_capex_view, args=(target,), width="stretch")
-        st.divider()
-
     if view == "summary":
-        st.title("Area Summary")
-        context()
-        a, b, c = st.columns(3)
-        a.metric("Costos directos", usd(DIRECT_TOTAL))
-        b.metric("Costos indirectos", usd(INDIRECT_TOTAL))
-        c.metric("CAPEX total", DEMO_TOTAL)
-        with st.container(border=True):
-            st.subheader("Resumen económico")
-            summary_line("Total costos directos", DIRECT_TOTAL, "direct")
-            summary_line("Total costos indirectos", INDIRECT_TOTAL, "indirect")
-            summary_line("Subtotal directo + indirecto", SUBTOTAL)
-            summary_line("Contingencia", CONTINGENCY)
-            st.markdown(f'<div class="capex-total"><span>CAPEX TOTAL</span><span>{DEMO_TOTAL}</span></div>', unsafe_allow_html=True)
-        st.caption("Los montos son fijos y demostrativos. La consolidación automática se incorporará después.")
-        a,b = st.columns(2)
-        with a:
-            st.button("Registro de partidas", icon=":material/list_alt:", key="open_partidas",
-                      on_click=set_capex_view, args=("partidas",), width="stretch")
-        with b:
-            st.button("Bases y supuestos", icon=":material/description:", key="open_bases",
-                      on_click=set_capex_view, args=("bases",), width="stretch")
+        with st.container(key="area_summary", gap="small"):
+            title, total = st.columns([5.5, 2.3], vertical_alignment="center")
+            with title:
+                st.markdown('<h1 class="direct-title" style="padding:0;margin:0;font-size:30px;">Area Summary</h1>', unsafe_allow_html=True)
+            with total:
+                st.markdown(f'<div class="direct-total"><small>CAPEX total</small><strong>{DEMO_TOTAL}</strong></div>',unsafe_allow_html=True)
+            context()
+            with st.container(border=True, gap="small"):
+                st.markdown("**Resumen por contratos y costos indirectos**")
+                header = """<thead><tr><th rowspan="2">Contrato</th><th rowspan="2">Descripción</th>
+                <th colspan="2">Compras directas</th><th>Compras contratista</th>
+                <th colspan="2">Construcción</th><th rowspan="2">Total USD</th><th rowspan="2">%</th><th rowspan="2" title="Ver detalle"></th></tr>
+                <tr><th>Foráneo USD</th><th>Local USD</th><th>Local USD</th><th>Costo USD</th><th>HH</th></tr></thead>"""
+                def link_to(target, label):
+                    query = escape(urlencode({"capex":target, "project":project}), quote=True)
+                    return f'<a class="detail-link" href="?{query}" target="_self" aria-label="{label}" title="{label}">→</a>'
+                def area_row(values, css="", target=None, link_label=""):
+                    cells = "".join(f"<td>{number(v) if isinstance(v,int) else escape(str(v))}</td>" for v in values)
+                    return f'<tr class="{css}">' + cells + "<td>" + (link_to(target,link_label) if target else "") + "</td></tr>"
+                def section(label):
+                    return f'<tr class="section"><td colspan="10">{escape(label)}</td></tr>'
+                def money_row(label,value,css="",target=None,link_label=""):
+                    return area_row(("",label,"","","","","",value,""),css,target,link_label)
+                table_rows = section("COSTOS DIRECTOS / CONTRATOS")
+                table_rows += "".join(area_row(item) for item in CONTRACT_ROWS)
+                table_rows += area_row(SYS_TOTAL,"subtotal","direct","Ver costos directos por SYS")
+                table_rows += section("COSTOS INDIRECTOS")
+                table_rows += "".join(money_row(item[1], item[2]) for item in INDIRECT_ROWS)
+                table_rows += money_row("TOTAL COSTOS INDIRECTOS", INDIRECT_TOTAL,"subtotal","indirect","Ver costos indirectos")
+                table_rows += money_row("TOTAL COSTOS DIRECTOS E INDIRECTOS",SUBTOTAL,"combined")
+                table_rows += money_row("Contingencia",CONTINGENCY)
+                table_rows += money_row("TOTAL COSTOS DEL PROYECTO",PROJECT_TOTAL,"project-total")
+                table_rows += money_row("TOTAL COSTOS EQUIPAMIENTOS I+D",RD_TOTAL)
+                table_rows += money_row("CAPEX TOTAL",1000000,"grand-total")
+                st.markdown('<div class="sys-scroll"><table class="sys-table area-table">'+header+"<tbody>"+table_rows+"</tbody></table></div>",unsafe_allow_html=True)
+                st.caption("Datos de demostración · Importes estáticos; sin motor de cálculo.")
+            a,b = st.columns(2)
+            with a:
+                st.button("Registro de partidas", icon=":material/list_alt:", key="open_partidas",
+                          on_click=set_capex_view, args=("partidas",), width="stretch")
+            with b:
+                st.button("Bases y supuestos", icon=":material/description:", key="open_bases",
+                          on_click=set_capex_view, args=("bases",), width="stretch")
     else:
         if view != "direct":
             st.button("Volver a Area Summary", icon=":material/arrow_back:", key="back_summary",
