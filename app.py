@@ -74,7 +74,15 @@ CONTRACT_SYS = {
     "004": ("95",),
     "005": ("70", "93", "100"),
 }
-CONTRACT_BY_ID = {r[0]: r for r in CONTRACT_ROWS}
+def project_contract_rows(project):
+    """Contratos de demostración más los creados en la sesión del proyecto."""
+    return CONTRACT_ROWS + st.session_state.get("created_contracts", {}).get(project, [])
+
+def project_contract_by_id(project):
+    return {r[0]: r for r in project_contract_rows(project)}
+
+def next_contract_code(project):
+    return str(max(int(r[0]) for r in project_contract_rows(project)) + 1).zfill(3)
 SYS_BY_ID = {r[0]: r for r in SYS_ROWS}
 UNITS = ["un", "gl", "m", "m²", "m³", "kg", "t", "HH", "l", "set"]
 CURRENCIES = ["USD", "CLP", "EUR", "UF"]
@@ -361,7 +369,7 @@ def on_area_navigation():
         set_capex_view(target)
     elif isinstance(target,str) and target.startswith("contract:"):
         contract=target.split(":",1)[1]
-        if contract in CONTRACT_BY_ID:
+        if contract in project_contract_by_id(st.session_state.get("project", "Proyecto A")):
             st.session_state.active_contract=contract
             set_capex_view("contract")
 
@@ -370,7 +378,7 @@ def on_contract_navigation():
     target=event.get("navigate")
     if isinstance(target,str) and target.startswith("sys:"):
         sys_id=target.split(":",1)[1]
-        if sys_id in SYS_BY_ID and st.session_state.get("active_contract") in CONTRACT_BY_ID:
+        if sys_id in SYS_BY_ID and st.session_state.get("active_contract") in project_contract_by_id(st.session_state.get("project", "Proyecto A")):
             st.session_state.active_sys=sys_id
             set_capex_view("sys_detail")
 
@@ -449,11 +457,34 @@ elif page == "CAPEX":
 
     if view == "summary":
         with st.container(key="area_summary", gap="small"):
-            title, total = st.columns([5.5, 2.3], vertical_alignment="center")
+            title, create, total = st.columns([4.0, 1.7, 2.1], vertical_alignment="center")
             with title:
                 st.markdown('<h1 class="direct-title" style="padding:0;margin:0;font-size:30px;">Area Summary</h1>', unsafe_allow_html=True)
+            with create:
+                with st.popover("Nuevo contrato", icon=":material/add:", width="stretch"):
+                    st.caption("Solo datos ficticios · Guardado temporal en este proyecto.")
+                    st.markdown(f"**Código:** {next_contract_code(project)}")
+                    with st.form("new_contract_form", clear_on_submit=True):
+                        name = st.text_input("Descripción del contrato", max_chars=120,
+                                             key="new_contract_name", placeholder="Ej.: Paquete de equipos D")
+                        if st.form_submit_button("Crear contrato", type="primary", width="stretch"):
+                            name = name.strip()
+                            if not name:
+                                st.error("Ingresa una descripción.")
+                            elif any(r[1].casefold() == name.casefold() for r in project_contract_rows(project)):
+                                st.error("Ya existe un contrato con esa descripción en el proyecto.")
+                            else:
+                                code = next_contract_code(project)
+                                created = dict(st.session_state.get("created_contracts", {}))
+                                created[project] = [*created.get(project, []),
+                                                    (code, name, 0, 0, 0, 0, 0, 0, "0,00%")]
+                                st.session_state.created_contracts = created
+                                st.session_state.contract_notice = f"Contrato {code} creado en {project}."
+                                st.rerun()
             with total:
                 st.markdown(f'<div class="direct-total"><small>CAPEX total</small><strong>{DEMO_TOTAL}</strong></div>',unsafe_allow_html=True)
+            if "contract_notice" in st.session_state:
+                st.toast(st.session_state.pop("contract_notice"), icon=":material/check_circle:")
             context()
             with st.container(border=True, gap="small"):
                 header = """<thead><tr><th rowspan="2">Contrato</th><th rowspan="2">Descripción</th>
@@ -470,7 +501,7 @@ elif page == "CAPEX":
                 def money_row(label,value,css="",target=None,link_label=""):
                     return area_row(("",label,"","","","","",value,""),css,target,link_label)
                 table_rows = section("COSTOS DIRECTOS / CONTRATOS")
-                table_rows += "".join(area_row(item,target=f"contract:{item[0]}",link_label=f"Ver contrato {item[0]}") for item in CONTRACT_ROWS)
+                table_rows += "".join(area_row(item,target=f"contract:{item[0]}",link_label=f"Ver contrato {item[0]}") for item in project_contract_rows(project))
                 table_rows += area_row(SYS_TOTAL,"subtotal","direct","Ver costos directos por SYS")
                 table_rows += section("COSTOS INDIRECTOS")
                 table_rows += "".join(money_row(item[1], item[2]) for item in INDIRECT_ROWS)
@@ -527,7 +558,7 @@ elif page == "CAPEX":
                     st.caption("Datos de demostración · Importes, HH y porcentajes ficticios.")
         elif view == "contract":
             contract=st.session_state.get("active_contract","001")
-            info=CONTRACT_BY_ID[contract]
+            info=project_contract_by_id(project)[contract]
             with st.container(key="reference_detail",gap="small"):
                 back,title,total=st.columns([1.0,5.0,2.0],vertical_alignment="center")
                 with back:
