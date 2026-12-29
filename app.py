@@ -66,6 +66,39 @@ SYS_ROWS = [
     ("98", "Arquitectura", 0, 0, 0, 0, 0, 0, "0,00%"),
     ("100", "Gastos generales y costo indirecto empresa montajista", 0, 0, 27000, 0, 0, 27000, "3,14%"),
 ]
+# Asignación de ejemplo: una única plantilla carga los SYS de cada contrato.
+CONTRACT_SYS = {
+    "001": ("10",),
+    "002": ("94",),
+    "003": ("50",),
+    "004": ("95",),
+    "005": ("70", "93", "100"),
+}
+CONTRACT_BY_ID = {r[0]: r for r in CONTRACT_ROWS}
+SYS_BY_ID = {r[0]: r for r in SYS_ROWS}
+UNITS = ["un", "gl", "m", "m²", "m³", "kg", "t", "HH", "l", "set"]
+CURRENCIES = ["USD", "CLP", "EUR", "UF"]
+PART_COLUMNS = ["Descripción", "Cantidad", "Unidad", "Moneda", "Compra foránea",
+                "Compra local", "Compra contratista", "Construcción", "Manhours (USGC)",
+                "Horas hombre", "Total USD (ref.)"]
+
+def contract_sys_rows(contract):
+    assigned = CONTRACT_SYS.get(contract, ())
+    return [r if r[0] in assigned else (r[0], r[1], 0,0,0,0,0,0,"0,00%") for r in SYS_ROWS]
+
+def example_parts(contract, sys_id):
+    if (contract,sys_id)==("001","10"):
+        return [
+            ["Hormigón de fundaciones",100.0,"m³","USD",0.0,10000.0,12000.0,28000.0,0.0,700.0,50000.0],
+            ["Acero de refuerzo",5000.0,"kg","USD",0.0,0.0,10000.0,25000.0,0.0,700.0,35000.0],
+            ["Moldajes",200.0,"m²","USD",0.0,0.0,6000.0,27000.0,0.0,600.0,33000.0],
+            ["Rellenos compactados",500.0,"m³","USD",0.0,0.0,0.0,20000.0,0.0,400.0,20000.0],
+        ]
+    if sys_id in CONTRACT_SYS.get(contract, ()):
+        r=SYS_BY_ID[sys_id]
+        return [[r[1],1.0,"gl","USD",float(r[2]),float(r[3]),float(r[4]),float(r[5]),0.0,float(r[6]),float(r[7])]]
+    return []
+
 SYS_TOTAL = ("", "TOTAL COSTOS DIRECTOS", 465000, 50000, 75000, 270000, 5000, 860000, "100,00%")
 INDIRECT_ROWS = [
     ("CI-01", "Fletes", 15000),
@@ -308,7 +341,7 @@ export default function(component) {
         if (!button || !root.contains(button)) return;
         event.preventDefault();
         const target = button.dataset.view;
-        if (target === 'direct' || target === 'indirect') {
+        if (target === 'direct' || target === 'indirect' || /^contract:[0-9]+$/.test(target) || /^sys:[0-9]+$/.test(target)) {
             setTriggerValue('navigate', target);
         }
     };
@@ -326,6 +359,20 @@ def on_area_navigation():
     target = event.get("navigate")
     if target in ("direct", "indirect"):
         set_capex_view(target)
+    elif isinstance(target,str) and target.startswith("contract:"):
+        contract=target.split(":",1)[1]
+        if contract in CONTRACT_BY_ID:
+            st.session_state.active_contract=contract
+            set_capex_view("contract")
+
+def on_contract_navigation():
+    event=st.session_state.get("contract_navigation", {})
+    target=event.get("navigate")
+    if isinstance(target,str) and target.startswith("sys:"):
+        sys_id=target.split(":",1)[1]
+        if sys_id in SYS_BY_ID and st.session_state.get("active_contract") in CONTRACT_BY_ID:
+            st.session_state.active_sys=sys_id
+            set_capex_view("sys_detail")
 
 def go(page):
     st.session_state.page = page
@@ -342,12 +389,12 @@ with st.sidebar:
                       on_click=go, args=(entry,))
     st.divider()
     st.caption("Proyecto activo")
-    project = st.selectbox("Proyecto activo", [p["Proyecto"] for p in PROJECTS], key="project", label_visibility="collapsed")
+    project = st.selectbox("Proyecto activo", [p["Proyecto"] for p in PROJECTS], key="project", label_visibility="collapsed", on_change=reset_capex_view)
     st.divider()
     st.markdown("**Usuario 01**")
     st.caption("Perfil de demostración · Sin autenticación")
 
-if not (page == "CAPEX" and st.session_state.capex_view in ("direct", "summary", "indirect", "pu", "rates")):
+if not (page == "CAPEX" and st.session_state.capex_view in ("direct", "summary", "indirect", "pu", "rates", "contract", "sys_detail")):
     st.markdown('<div class="eyebrow">Engineering Portal / V0.1 Alpha</div>', unsafe_allow_html=True)
     st.caption("Ambiente de pruebas · Datos ficticios · Sin conexión a información corporativa")
 
@@ -423,7 +470,7 @@ elif page == "CAPEX":
                 def money_row(label,value,css="",target=None,link_label=""):
                     return area_row(("",label,"","","","","",value,""),css,target,link_label)
                 table_rows = section("COSTOS DIRECTOS / CONTRATOS")
-                table_rows += "".join(area_row(item) for item in CONTRACT_ROWS)
+                table_rows += "".join(area_row(item,target=f"contract:{item[0]}",link_label=f"Ver contrato {item[0]}") for item in CONTRACT_ROWS)
                 table_rows += area_row(SYS_TOTAL,"subtotal","direct","Ver costos directos por SYS")
                 table_rows += section("COSTOS INDIRECTOS")
                 table_rows += "".join(money_row(item[1], item[2]) for item in INDIRECT_ROWS)
@@ -451,7 +498,7 @@ elif page == "CAPEX":
                 st.button("Bases y supuestos", icon=":material/description:", key="open_bases",
                           on_click=set_capex_view, args=("bases",), width="stretch")
     else:
-        if view not in ("direct", "indirect", "pu", "rates"):
+        if view not in ("direct", "indirect", "pu", "rates", "contract", "sys_detail"):
             st.button("Volver a Area Summary", icon=":material/arrow_back:", key="back_summary",
                       on_click=reset_capex_view)
         if view == "direct":
@@ -478,6 +525,94 @@ elif page == "CAPEX":
                               + html_row(SYS_TOTAL) + "</tfoot></table></div>")
                     st.markdown(markup, unsafe_allow_html=True)
                     st.caption("Datos de demostración · Importes, HH y porcentajes ficticios.")
+        elif view == "contract":
+            contract=st.session_state.get("active_contract","001")
+            info=CONTRACT_BY_ID[contract]
+            with st.container(key="reference_detail",gap="small"):
+                back,title,total=st.columns([1.0,5.0,2.0],vertical_alignment="center")
+                with back:
+                    st.button("Volver",icon=":material/arrow_back:",key="back_summary",
+                              help="Volver a Area Summary",on_click=reset_capex_view,width="stretch")
+                with title:
+                    st.markdown(f'<h1 class="direct-title" style="padding:0;margin:0;font-size:26px;">{escape(contract)} · {escape(info[1])}</h1>',unsafe_allow_html=True)
+                with total:
+                    st.markdown(f'<div class="direct-total"><small>Total contrato</small><strong>{usd(info[7])}</strong></div>',unsafe_allow_html=True)
+                context()
+                with st.container(border=True,gap="small"):
+                    header="""<thead><tr><th rowspan="2">SYS</th><th rowspan="2">Descripción</th>
+                    <th rowspan="2">Cantidad</th><th rowspan="2">Unidad</th>
+                    <th colspan="2">Compras directas</th><th>Compras contratista</th>
+                    <th colspan="3">Construcción</th><th rowspan="2">Total USD</th><th rowspan="2" title="Ver partidas"></th></tr>
+                    <tr><th>Foráneo USD</th><th>Local USD</th><th>Local USD</th><th>Costo USD</th>
+                    <th>Manhours (USGC)</th><th>Horas hombre</th></tr></thead>"""
+                    def contract_cells(r):
+                        return (r[0],r[1],"","",r[2],r[3],r[4],r[5],"",r[6],r[7])
+                    def contract_row(values, target=None, css=""):
+                        cells="".join(f"<td>{number(v) if isinstance(v,int) else escape(str(v))}</td>" for v in values)
+                        control=f'<button type="button" class="detail-link" data-view="sys:{target}" aria-label="Abrir SYS {target}" title="Abrir SYS {target}">→</button>' if target else ""
+                        return f'<tr class="{css}">'+cells+"<td>"+control+"</td></tr>"
+                    body="".join(contract_row(contract_cells(row),row[0]) for row in contract_sys_rows(contract))
+                    total_row=("", "TOTAL COSTOS DIRECTOS","","",info[2],info[3],info[4],info[5],"",info[6],info[7])
+                    body+=contract_row(total_row,css="subtotal")
+                    markup=('<div class="table-heading">Resumen del contrato por sistema (SYS)</div>'
+                            '<div class="sys-scroll"><table class="sys-table area-table">'+header+"<tbody>"+body+"</tbody></table></div>")
+                    area_table_component(key="contract_navigation",data=markup,on_navigate_change=on_contract_navigation)
+                    st.caption("Datos ficticios · Selecciona un SYS para abrir su registro de partidas. Los importes aún no se recalculan.")
+        elif view == "sys_detail":
+            contract=st.session_state.get("active_contract","001")
+            sys_id=st.session_state.get("active_sys","10")
+            sys_row=next(row for row in contract_sys_rows(contract) if row[0]==sys_id)
+            with st.container(key="reference_detail",gap="small"):
+                back,title,total=st.columns([1.0,5.0,2.0],vertical_alignment="center")
+                with back:
+                    st.button("Volver",icon=":material/arrow_back:",key="back_contract",
+                              help="Volver al contrato",on_click=set_capex_view,args=("contract",),width="stretch")
+                with title:
+                    st.markdown(f'<h1 class="direct-title" style="padding:0;margin:0;font-size:26px;">SYS {sys_id} · {escape(sys_row[1])}</h1>',unsafe_allow_html=True)
+                with total:
+                    st.markdown(f'<div class="direct-total"><small>Total SYS de referencia</small><strong>{usd(sys_row[7])}</strong></div>',unsafe_allow_html=True)
+                st.caption(f"{project} · Contrato {contract} · Revisión 00 · Ingreso de datos ficticios")
+                draft_key=(project,contract,sys_id)
+                if "sys_drafts" not in st.session_state:
+                    st.session_state.sys_drafts={}
+                if "sys_draft_versions" not in st.session_state:
+                    st.session_state.sys_draft_versions={}
+                draft_version=st.session_state.sys_draft_versions.get(draft_key,0)
+                draft=st.session_state.sys_drafts.get(draft_key)
+                initial=pd.DataFrame(example_parts(contract,sys_id),columns=PART_COLUMNS)
+                if draft is not None:
+                    initial=pd.DataFrame(draft,columns=PART_COLUMNS)
+                for c in PART_COLUMNS:
+                    if c not in ("Descripción","Unidad","Moneda"):
+                        initial[c]=pd.to_numeric(initial[c],errors="coerce").astype(float)
+                with st.container(border=True,gap="small"):
+                    st.markdown('<div class="table-heading">Partidas del sistema</div>',unsafe_allow_html=True)
+                    editor=st.data_editor(initial,
+                        key=f"sys_editor_{project}_{contract}_{sys_id}_{draft_version}",width="stretch",hide_index=True,
+                        num_rows="dynamic",row_height=30,disabled=["Total USD (ref.)"],
+                        column_config={
+                            "Descripción":st.column_config.TextColumn(required=True,width="large"),
+                            "Cantidad":st.column_config.NumberColumn(min_value=0.0,required=True),
+                            "Unidad":st.column_config.SelectboxColumn(options=UNITS,required=True),
+                            "Moneda":st.column_config.SelectboxColumn(options=CURRENCIES,required=True,default="USD"),
+                            **{c:st.column_config.NumberColumn(min_value=0.0,format="localized") for c in PART_COLUMNS[4:10]},
+                            "Total USD (ref.)":st.column_config.NumberColumn(format="localized"),
+                        })
+                    if st.button("Guardar borrador de sesión",icon=":material/save:",key="save_sys",type="primary"):
+                        if editor.empty or (editor["Descripción"].fillna("").str.strip().ne("").all()
+                                            and editor["Unidad"].isin(UNITS).all()
+                                            and editor["Moneda"].isin(CURRENCIES).all()
+                                            and editor["Cantidad"].notna().all()):
+                            st.session_state.sys_drafts[draft_key]=editor.to_dict("records")
+                            st.session_state.sys_draft_versions[draft_key]=draft_version+1
+                            st.session_state.sys_saved_notice=draft_key
+                            st.rerun()
+                        else:
+                            st.warning("Completa descripción, cantidad, unidad y moneda en cada partida.")
+                    if st.session_state.get("sys_saved_notice")==draft_key:
+                        st.success("Borrador guardado temporalmente en esta sesión.")
+                        del st.session_state.sys_saved_notice
+                    st.caption("Importes en la moneda de origen seleccionada. Los totales USD son referencias fijas: no se recalculan. El borrador no se guarda en una base de datos ni se comparte.")
         elif view == "indirect":
             with st.container(key="indirect_detail", gap="small"):
                 back, title, total = st.columns([1.0, 4.5, 2.3], vertical_alignment="center")
