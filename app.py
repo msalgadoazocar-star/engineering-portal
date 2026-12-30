@@ -1,4 +1,15 @@
-"""Engineering Portal V0.1 Alpha · Ajuste 14 · Datos sintéticos.
+"""Engineering Portal V0.1 Alpha · Ajuste 15 · Datos sintéticos.
+Supuestos del Ajuste 15
+- La publicación es una instantánea de sesión. La revisión colaborativa A/B/0
+  es independiente del número interno y no produce una emisión contractual.
+  El hito 0 cierra los hilos, conserva su estado y revoca la vista de cliente.
+- Los comentarios revisables corresponden a partidas SYS, no a subtotales
+  ni al registro ilustrativo. El historial conserva también las filas retiradas.
+- Cada precio aprobado se selecciona por fecha y región. Las propuestas y los
+  vencidos no se incorporan. El PU de proyecto se copia sin conversión ni cálculo.
+- Se simulan archivos por nombre. La cobertura cuenta recursos con referencia
+  vigente y la prioridad combina uso ficticio, días, costo y vencimiento.
+- La proyección ilustrativa aumenta 2,5 % cada 30 días y usa una banda de 10 %.
 Supuestos de demostración
 - Filtro por entrega inclusiva. Una revisión conserva código y copia borradores,
   contratos, responsables y tipos de cambio. Reinicia incidencias y aprobación.
@@ -24,7 +35,9 @@ st.set_page_config(
 PAGES = [
     "Inicio",
     "Proyectos activos",
+    "Inspector",
     "Historial de proyectos",
+    "Activos",
     "Análisis",
     "Reportes",
     "Usuarios",
@@ -79,6 +92,8 @@ def project_records():
 
 
 def get_project(name):
+    if st.session_state.get("client") == name and name:
+        return st.session_state.publications[name]["record"]
     return next((p for p in project_records() if p["Proyecto"] == name), None)
 
 
@@ -195,6 +210,8 @@ def all_project_contract_rows(project):
 
 
 def project_contract_rows(project):
+    if snapshot(project):
+        return snapshot(project)["contracts"]
     removed = st.session_state.get("removed_contracts", {}).get(project, {})
     names = st.session_state.get("contract_names", {}).get(project, {})
     return [
@@ -241,6 +258,8 @@ def remove_contract(project, code):
 
 
 def removed_reference_costs(project):
+    if snapshot(project):
+        return snapshot(project)["removed"]
     return any(
         any(r[i] != 0 for i in range(2, 8))
         for r in st.session_state.get("removed_contracts", {}).get(project, {}).values()
@@ -261,6 +280,8 @@ FX_NAMES = {"USD": "Dólar estadounidense", "EUR": "Euro", "UF": "Unidad de fome
 
 
 def fx_settings(project):
+    if snapshot(project):
+        return snapshot(project)["fx"]
     return st.session_state.get("project_fx", {}).get(project, {"sample": 0, "frozen": {}})
 
 
@@ -467,7 +488,7 @@ def reset_capex_view():
     set_capex_view("summary")
 
 
-# Incidencias estrictamente ficticias para validar el diseño de Console.
+# Incidencias estrictamente ficticias para validar el diseño de Consola.
 DEMO_ISSUES = [
     ("E01", "Error", "001", "10", "Hormigón de fundaciones", "Precio pendiente de verificación (simulación)"),
     ("E02", "Error", "003", "50", "Equipos mecánicos", "Respaldo obligatorio pendiente (simulación)"),
@@ -476,6 +497,8 @@ DEMO_ISSUES = [
 
 
 def saved_parts(project, contract, sys_id):
+    if snapshot(project):
+        return detail(project, contract, sys_id)[PART_COLUMNS]
     draft = st.session_state.get("sys_drafts", {}).get((project, contract, sys_id))
     return pd.DataFrame(example_parts(contract, sys_id, project) if draft is None else draft, columns=PART_COLUMNS)
 
@@ -520,6 +543,7 @@ def resolve_demo_issue(project, code, reason=""):
 def reset_demo_issues(project):
     if is_archived(project):
         return
+    S.reason15 = None
     resolved = dict(st.session_state.get("resolved_issues", {}))
     resolved[project] = []
     st.session_state.resolved_issues = resolved
@@ -573,7 +597,7 @@ def open_issue(contract, sys_id, issue):
 def back_from_sys():
     if (
         st.session_state.get("capex_overlay_stack")
-        and st.session_state.capex_overlay_stack[-1][0] == "console"
+        and st.session_state.capex_overlay_stack[-1][0] in ("console", "inspect")
         and st.session_state.pop("issue_return", False)
     ):
         st.session_state.pop("focus_issue", None)
@@ -871,7 +895,7 @@ def clone(name, revision):
 
 
 def detail(p, c, s):
-    raw = S.sys_drafts.get((p, c, s))
+    raw = snapshot(p)["parts"].get((c, s), []) if snapshot(p) else S.sys_drafts.get((p, c, s))
     if raw is None:
         raw = example_parts(c, s, p)
     df = pd.DataFrame(raw) if raw and isinstance(raw[0], dict) else pd.DataFrame(raw, columns=PART_COLUMNS)
@@ -879,6 +903,13 @@ def detail(p, c, s):
         if col not in df:
             df[col] = val
         df[col] = df[col].fillna(val)
+    if "_id" not in df:
+        df["_id"] = [f"seed-{c}-{s}-{i}" for i in range(len(df))]
+    if "_price" not in df:
+        df["_price"] = ""
+    if "PU proyecto" not in df:
+        df["PU proyecto"] = float("nan")
+    df["PU proyecto"] = pd.to_numeric(df["PU proyecto"], errors="coerce").astype(float)
     return df
 
 
@@ -927,7 +958,7 @@ def management(p):
                     **{f"{k[0]} / {k[1]}": v for k, v in S.owners.get(q, {}).items()},
                     **{
                         f"{x['Contrato']} / {x['SYS']} / {x['N°']}": " · ".join(
-                            str(v) for v in list(x.values())[3:]
+                            str(v) for k, v in list(x.items())[3:] if not k.startswith("_") and pd.notna(v)
                         )
                         for x in lines(q)
                     },
@@ -983,10 +1014,11 @@ def management(p):
                     S.notes.setdefault(name, []).append(f"{today_cl()} · Usuario 01 · {note.strip()}")
         for note in S.notes.get(name, []):
             st.text(note)
-    st.caption(T("Validación técnica ✓" if valid(name) else "Validación técnica pendiente · Console"))
+    st.caption(T("Validación técnica ✓" if valid(name) else "Validación técnica pendiente · Consola"))
 
 
 def quality(p):
+    st.markdown("**" + T("Validaciones") + "**")
     if not is_archived(p):
         if st.button(T("Validar técnicamente"), disabled=bool(open_issues(p))):
             S.technical[p] = signature(p)
@@ -1014,49 +1046,22 @@ def quality(p):
             )
         if checks:
             st.dataframe(translated_table(checks), hide_index=True, width="stretch")
-        st.caption(T("Control informativo · Solo las incidencias de Console bloquean la emisión."))
-    with st.expander(T("Historial de incidencias resueltas")):
+        st.caption(T("Control informativo · Solo las incidencias de Consola bloquean la emisión."))
+    with st.expander(T("Incidencias resueltas")):
         if S.history.get(p):
-            st.dataframe(translated_table(S.history[p]), hide_index=True, width="stretch")
+            st.dataframe(
+                translated_table(S.history[p]).apply(lambda col: col.map(T)), hide_index=True, width="stretch"
+            )
         else:
             st.caption(T("Sin registros"))
 
 
-def part_tools(editor, key, version):
-    a, b, c = st.columns([3, 1, 1], vertical_alignment="bottom")
-    pu = a.selectbox(T("Catálogo PU"), list(catalog), key=f"pu{key}", format_func=T)
-    add = b.button(T("Añadir PU"))
-    duplicate = c.button(T("Duplicar partida"), disabled=editor.empty)
-    if not editor.empty:
-        idx = st.selectbox(
-            T("Partida"),
-            range(len(editor)),
-            format_func=lambda i: f"{i+1} · {editor.iloc[i]['Descripción']}",
-            key=f"row{key}_{version}",
-        )
-        link = st.button(
-            T("Vincular descripción y unidad"), help="Sustituye la descripción y unidad por las del catálogo."
-        )
-    else:
-        link = False
-    st.caption(
-        T("Adjuntar cotización en Archivo · Documentos ficticios. Guardar el borrador para conservar los cambios.")
-    )
-    if add or duplicate or link:
-        rows = editor.drop(columns="Validación").to_dict("records")
-        if duplicate:
-            rows.append(rows[idx].copy())
-        else:
-            if add:
-                rows.append({**dict.fromkeys(PART_COLUMNS, 0.0), **meta, "Cantidad": 1.0, "Moneda": "USD"})
-                idx = -1
-            desc, unit = catalog[pu]
-            rows[idx].update({"Descripción": desc, "Unidad": unit, "Catálogo PU": pu})
-        save_rows(rows, key, version)
-
-
 def save_rows(rows, key, version):
+    seen_ids = set()
     for x in rows:
+        if not isinstance(x.get("_id"), str) or not x["_id"] or x["_id"] in seen_ids:
+            x["_id"] = uid()
+        seen_ids.add(x["_id"])
         if (
             pd.isna(x["Descripción"])
             or not str(x["Descripción"]).strip()
@@ -1069,11 +1074,21 @@ def save_rows(rows, key, version):
         for field, default in meta.items():
             if pd.isna(x[field]):
                 x[field] = default
-        if catalog.get(x["Catálogo PU"]) != (x["Descripción"], x["Unidad"]):
+        if not str(x["Catálogo PU"]).startswith("AC-") and catalog.get(x["Catálogo PU"]) != (
+            x["Descripción"],
+            x["Unidad"],
+        ):
             x["Catálogo PU"] = "—"
         if x["Respaldo"] == "Cotizada" and x["Archivo"] == "—":
             st.warning(T("Selecciona un archivo ficticio para cada partida cotizada."))
             return
+    for entry in rows:
+        code = str(entry["Catálogo PU"]).split(" · ")[0]
+        if code in S.resources and not any(
+            old.get("_id") == entry["_id"] and old.get("_price") == entry.get("_price")
+            for old in S.sys_drafts.get(key, [])
+        ):
+            S.resources[code]["Usos"] += 1
     S.sys_drafts[key] = rows
     S.sys_draft_versions[key] = version + 1
     S.sys_saved_notice = key
@@ -1221,9 +1236,9 @@ def reports(p):
             for field in ("Conclusiones", "Observaciones", "Recomendaciones"):
                 doc[field + lang] = st.text_area(L(field), doc.get(field + lang, ""), key=p + field + lang)
     errors, warnings, _ = validation_state(p)
-    st.caption(T(f"Console · 🔴 {errors} · 🟡 {warnings}"))
+    st.caption(T(f"Consola · 🔴 {errors} · 🟡 {warnings}"))
     if errors or warnings:
-        st.warning(T("Emisión bloqueada · Revisar Console"))
+        st.warning(T("Emisión bloqueada · Revisar Consola"))
     if st.button(T("Simular emisión"), disabled=bool(errors or warnings), type="primary"):
         st.success(T(f"{kind} · {lang} · " + T("Emisión simulada sin generar archivos")))
 
@@ -1240,9 +1255,9 @@ Vista continua de solo lectura · Partidas de ejemplo y borradores SYS guardados
 Validación simulada · Incidencias ficticias para ensayar el flujo; no hay reglas automáticas todavía.|Simulated validation · Sample issues without automatic rules.
 No hay incidencias en esta selección.|No issues in this selection.
 Exportación bloqueada por errores simulados pendientes.|Export blocked by pending errors.
-Exportación condicionada a la revisión de warnings simulados.|Review warnings before exporting.
+Exportación condicionada a la revisión de advertencias simuladas.|Review warnings before exporting.
 Sin bloqueo de validación simulada. Exportación real pendiente de implementar.|Validation passed. Export is simulated.
-Control informativo · Solo las incidencias de Console bloquean la emisión.|For information only · Only Console issues block release.
+Control informativo · Solo las incidencias de Consola bloquean la emisión.|For information only · Only Console issues block release.
 Adjuntar cotización en Archivo · Documentos ficticios. Guardar el borrador para conservar los cambios.|Attach a sample quote under File. Save the draft to retain changes.
 Selecciona un archivo ficticio para cada partida cotizada.|Select a sample file for every quoted item.
 Completa descripción, cantidad, unidad y moneda en cada partida.|Fill in description, quantity, unit and currency for every item.
@@ -1394,7 +1409,7 @@ Avance del CAPEX|CAPEX progress
 Guardar estado|Save status
 Confirmo archivar esta revisión en solo consulta|Archive this revision as read-only
 Aprobar y archivar|Approve and archive
-Resuelve primero las incidencias simuladas en Console.|Resolve the simulated issues in Console first.
+Resuelve primero las incidencias simuladas en Consola.|Resolve the simulated issues in Console first.
 Registro de partidas|Item register
 Bases y supuestos|Basis and assumptions
 Actualizar referencias|Refresh rates
@@ -1433,7 +1448,7 @@ Con PU|Linked
 Cotizadas|Quoted
 Pendientes|Pending
 Con archivo|With file
-Historial de incidencias resueltas|Resolved issue history
+Incidencias resueltas|Resolved issue history
 Sin registros|No records
 Exportar Excel|Export Excel
 Errores|Errors
@@ -1461,7 +1476,7 @@ Fórmula|Formula
 Informe CAPEX|CAPEX report
 Conclusiones|Conclusions
 Recomendaciones|Recommendations
-Emisión bloqueada · Revisar Console|Issue blocked · Check Console
+Emisión bloqueada · Revisar Consola|Issue blocked · Check Console
 Simular emisión|Simulate issue
 Emisión simulada sin generar archivos|Simulated issue without file generation
 Resumen por contratos y costos indirectos|Contract and indirect cost summary
@@ -1475,6 +1490,106 @@ Disciplina|Discipline
 Filtrar por disciplina|Filter by discipline
 Nombre del portal|Portal name
 Moneda de visualización|Display currency""".splitlines())
+EN.update(dict(line.split("|", 1) for line in """Rellenos compactados|Compacted backfill
+Moldajes|Formwork
+Cañerías y aislación de cañerías|Piping and insulation
+Estructuras|Structures
+Gastos generales y costo indirecto empresa montajista|Installation contractor overhead
+Resuelta · Demo|Resolved · Demo
+Consola|Console
+Validaciones|Validations
+Incidencias resueltas|Resolved issues
+Advertencia|Warning
+Advertencias|Warnings
+advertencias|warnings
+Observaciones del Inspector|Inspector comments
+Justificar|Justify
+Aceptar advertencia|Accept warning
+Validación satisfactoria|Validation passed
+Resuelta|Resolved
+Pendiente|Pending
+Respondida|Answered
+Filtros|Filters
+Hormigón de fundaciones|Foundation concrete
+Equipos mecánicos|Mechanical equipment
+Acero de refuerzo|Reinforcing steel
+Historial|History
+Activos|Assets
+Añadir desde Activos|Add from Assets
+PU proyecto|Project unit price
+Buscar en todos los SYS|Search all systems
+Buscar por código, material o característica|Search by code, resource or specification
+Especialidad|Discipline
+Familia|Family
+Subfamilia|Subfamily
+Material o servicio|Material or service
+Región|Region
+Vigente|Current
+Vencido|Expired
+Validado|Validated
+Propuesto|Proposed
+Pendiente de validación|Awaiting validation
+Vincular a la partida seleccionada|Link to selected item
+Incorporar|Insert
+Mínimo|Minimum
+Máximo|Maximum
+Promedio|Average
+Último|Latest
+Variación|Change
+Desv. estándar|Standard deviation
+Comparar|Compare
+Perfil simulado|Simulated role
+Biblioteca|Library
+Nuevo registro|New record
+Carga Excel|Excel upload
+Mantenimiento|Maintenance
+Ficha técnica y respaldo|Specifications and supporting document
+Consultar documento|View document
+Características|Specifications
+Propuesta|Proposal
+Validar precio|Validate price
+Precio unitario|Unit price
+Precio|Price
+Vigencia en días|Validity in days
+Fuente|Source
+Localidad|Location
+Alcance|Scope
+Proponer precio|Propose price
+Faltan campos obligatorios|Missing required fields
+Archivo de ejemplo|Sample file
+Confirmar carga|Confirm upload
+Registro de carga|Upload history
+Frecuencia en días|Frequency in days
+Acceso externo|External access
+Abrir Inspector|Open Inspector
+Revisión de trabajo sin validez contractual|Working review without contractual validity
+Publicación autorizada|Authorized publication
+Simular sesión de cliente|Simulate client session
+Cerrar sesión|Sign out
+Desarrollador|Developer
+Jefe de proyecto|Project manager
+Revisor interno|Internal reviewer
+Administrador|Administrator
+Cliente|Client
+Interno|Internal
+Externo|External
+Respuesta|Reply
+Responder|Reply
+Resolver|Resolve
+Nueva observación|New comment
+Comentar|Comment
+Liberar A|Release A
+Desarrollar B|Develop B
+Emitir B|Issue B
+Emitir 0|Issue 0
+Habilitar|Enable
+Suspender|Suspend
+Publicar avance|Publish progress
+Desarrollo|Development
+Emitida|Issued
+Liberada|Released
+Oficial|Official
+Avance declarado|Reported progress""".splitlines()))
 pattern = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(EN, key=len, reverse=True))) + r")(?!\w)")
 
 
@@ -1482,60 +1597,1060 @@ def translated_table(data):
     return pd.DataFrame(data).rename(columns=T)
 
 
-def T(value, language=S.get("language", "Español")):
+def T(value, language=S.get("lang15", "Español") if S.get("client") else S.get("language", "Español")):
     if language != "English" or not isinstance(value, str):
         return value
     return pattern.sub(lambda m: EN[m.group()], value)
 
 
-with st.sidebar:
-    st.markdown(
-        T(
-            '<div class="brand"><div class="brandmark">EP</div><div><div class="brandname">Engineering<br>Portal</div><div class="brandversion">V0.1 Alpha</div></div></div>'
-        ),
-        unsafe_allow_html=True,
+# Ajuste 15 · Simulación de sesión. Futuras claves externas: especialidad→familia→
+# recurso→atributos y precios→proveedor/documento/validaciones. Usuarios y
+# actividades se identifican por responsable y especialidad. No hay conexión SQL.
+from uuid import uuid4
+
+
+def uid():
+    return uuid4().hex
+
+
+def stamp():
+    return datetime.now(ZoneInfo("America/Santiago")).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def table(data):
+    if len(data):
+        st.dataframe(translated_table(data), width="stretch", hide_index=True, row_height=30)
+    else:
+        st.caption(T("Sin registros"))
+
+
+families = {
+    "Civil": ("10", "Movimientos de tierra|Excavaciones|Rellenos|Compactación|Hormigón|Moldajes|Enfierradura"),
+    "Estructural": ("70", "Perfiles estructurales|Planchas|Acero estructural|Pintura|Galvanizado"),
+    "Mecánica": ("50", "Bombas|Reductores|Equipos mecánicos habituales|Componentes estándar"),
+    "Piping": ("93", "Tuberías|Fittings|Válvulas|Soportes"),
+    "Electricidad": (
+        "94",
+        "Cables de potencia|Cables de control|Bandejas|Canalizaciones|Motores estándar|Tableros",
+    ),
+    "Instrumentación y control": ("95", "Sensores|Transmisores|Instrumentos|Cableado de control"),
+    "Construcción y montaje": (
+        "100",
+        "Mano de obra|Rendimientos|Arriendo de maquinaria|Excavadoras|Grúas|Plataformas elevadoras|Andamios|Montaje y desmontaje|Instalaciones de faena|Ensayos e inspecciones",
+    ),
+    "Logística y servicios": (
+        "100",
+        "Arriendo de vehículos|Camionetas|Transporte de personal|Combustibles|Peajes|Alojamiento|Alimentación|Viáticos|Transporte de materiales|Servicios de apoyo",
+    ),
+}
+for name, default in dict(
+    resources={},
+    prices=[],
+    tasks={},
+    imports=[],
+    threads=[],
+    publications={},
+    events=[],
+    stages={},
+    access={},
+    profile="Revisor interno",
+    client=None,
+).items():
+    S.setdefault(name, default)
+UNITS.extend(["h", "día", "km"])
+regions = {"Norte": "Puerto Norte", "Centro": "Villa Central", "Sur": "Bahía Sur"}
+
+
+def price(
+    code,
+    v,
+    region,
+    status="Propuesto",
+    age=0,
+    term=90,
+    source="Proveedor 01",
+    doc="COT-001.pdf",
+    notes="",
+    scope="Suministro en origen",
+    place=None,
+):
+    day = today_cl() - timedelta(days=age)
+    S.prices.append(
+        dict(
+            ID=uid(),
+            Código=code,
+            Precio=float(v),
+            Región=region,
+            Localidad=place or regions[region],
+            Fuente=source,
+            Documento=doc,
+            Fecha=day,
+            Actualización=day,
+            Vence=day + timedelta(days=term),
+            Estado=status,
+            Observaciones=notes,
+            Alcance=scope,
+            Responsable=S.tasks[S.resources[code]["Especialidad"]]["Responsable"],
+            Validador="Usuario 03" if status == "Validado" else "—",
+        )
     )
-    st.radio("Idioma / Language", ["Español", "English"], horizontal=True, key="language")
-    st.caption(T("ESPACIO DE TRABAJO"))
-    page = st.session_state.page
-    with st.container(key="sidebar_nav", gap=None):
-        for entry in PAGES:
-            st.button(
-                T(entry),
-                key=f"nav_{entry}",
-                width="stretch",
-                type=(
-                    "primary"
-                    if entry
-                    == (
-                        (
-                            "Historial de proyectos"
-                            if is_archived(st.session_state.get("project", ""))
-                            else "Proyectos activos"
+
+
+def resource(sp, fam, sub, description, unit, sys, attrs, currency="USD"):
+    code = f"AC-{len(S.resources)+1:04}"
+    S.resources[code] = dict(
+        Código=code,
+        Especialidad=sp,
+        Familia=fam,
+        Subfamilia=sub,
+        Descripción=description,
+        Unidad=unit,
+        SYS=sys,
+        Características=attrs,
+        Moneda=currency,
+        Usos=len(S.resources) % 13,
+    )
+    return code
+
+
+if not S.resources:
+    for j, (sp, (sys, names)) in enumerate(families.items()):
+        S.tasks[sp] = {"Responsable": users[j % 3], "Frecuencia": 90}
+        for i, f in enumerate(names.split("|")):
+            for k in range(5 if f == "Cables de potencia" else 1):
+                unit = ["m³", "kg", "un", "m", "m", "un", "h", "día"][j]
+                attr = {"Tipo": "Industrial", "Clase": "Serie " + str(i + 1)}
+                desc = f + " · estándar"
+                if f == "Cables de potencia":
+                    attr = dict(
+                        zip(
+                            ["Sección", "Tensión nominal", "Conductor", "Aislamiento"],
+                            [
+                                ["35 mm²", "70 mm²", "70 mm²", "70 mm²", "70 mm²"][k],
+                                "1 kV" if k < 2 else "15 kV",
+                                "Al" if k < 3 else "Cu",
+                                "XLPE" if k < 4 else "EPR",
+                            ],
                         )
-                        if page == "CAPEX"
-                        else page
                     )
-                    else "secondary"
-                ),
-                on_click=go,
-                args=(entry,),
-            )
-    st.divider()
-    project = st.session_state.get("project", "Proyecto A")
-    if page == "CAPEX":
-        st.caption(T("CAPEX en consulta" if is_archived(project) else "Proyecto activo"))
-        st.markdown(T(f"**{escape(project)}**"))
-        st.button(
-            T("Volver a proyectos"),
-            key="sidebar_back_projects",
-            icon=":material/arrow_back:",
-            on_click=back_projects,
+                    desc = "Cable de potencia"
+                if j >= 6:
+                    attr = {
+                        "Turno": "8 h",
+                        "Operador": "Incluido",
+                        "Combustible": "Excluido",
+                        "Movilización": "Incluida",
+                        "Desmovilización": "Incluida",
+                    }
+                if f in ["Moldajes", "Pintura"]:
+                    unit = "m²"
+                if f == "Enfierradura":
+                    unit = "kg"
+                if f in ["Válvulas", "Fittings", "Soportes", "Tableros", "Motores estándar", "Camionetas"]:
+                    unit = "un"
+                code = resource(
+                    sp,
+                    f,
+                    "Industrial" if j < 6 else "Servicio diario",
+                    desc,
+                    unit,
+                    "51" if f == "Motores estándar" else sys,
+                    attr,
+                )
+                v = [56, 3, 2400, 45, 12, 360, 80, 104][j] * (1 + 0.15 * i + 0.4 * k)
+                for region, m in zip(regions, [1.08, 1, 1.13]):
+                    for n, ratio in enumerate([0.9, 0.98, 0.95, 1.03, 1]):
+                        price(
+                            code,
+                            round(m * v * ratio, 2),
+                            region,
+                            "Validado",
+                            (4 - n) * 30 + 5 + i * 2,
+                            10 if i == 2 else 90,
+                            scope=(
+                                "Tarifa por turno · condiciones en ficha"
+                                if j >= 6
+                                else "Entrega local sin montaje"
+                            ),
+                        )
+                if i == 1:
+                    price(code, round(v * 1.06, 2), "Centro")
+    for label, (desc, unit) in catalog.items():
+        ref = next((r[0] for _, items in PU_GROUPS for r in items if r[2] == desc), None)
+        ref = ref or next(
+            (
+                {"Civil": "10", "Mecánica": "50", "Electricidad": "94", "Instrumentación": "95", "Montaje": "100"}[
+                    r[1]
+                ]
+                for r in ROWS
+                if r[2] == desc
+            ),
+            "50",
+        )
+        category = {
+            "10": "Civil",
+            "88": "Instrumentación y control",
+            "94": "Electricidad",
+            "95": "Instrumentación y control",
+            "100": "Construcción y montaje",
+        }.get(ref, "Mecánica")
+        code = resource(category, "Catálogo PU", "Referencia", desc, unit, ref, {"PU": label.split(" · ")[0]})
+        price(code, 120, "Centro", "Validado")
+
+
+def records(code, region=None):
+    return [
+        q
+        for q in S.prices
+        if q["Código"] == code and (not region or region == q["Región"]) and q["Estado"] == "Validado"
+    ]
+
+
+def latest(code, region=None):
+    return max(records(code, region)[::-1], key=lambda q: q["Fecha"], default=None)
+
+
+def current(q):
+    return bool(q and q["Vence"] >= today_cl())
+
+
+def options(label, values, key):
+    return st.selectbox(T(label), list(dict.fromkeys(values)), key=key, format_func=T)
+
+
+def pick(key, sys=None):
+    data = list(S.resources.values())
+    if sys and not st.checkbox(T("Buscar en todos los SYS"), key=key + "all"):
+        data = [x for x in data if x["SYS"] == sys]
+    query = st.text_input(T("Buscar por código, material o característica"), key=key + "q").strip().casefold()
+    data = [x for x in data if query in str(x).casefold()]
+    if not data:
+        st.info(T("Sin registros"))
+        return None, None
+
+    def narrow(field, rows):
+        val = options(field, [x[field] for x in rows], key + field)
+        return [x for x in rows if x[field] == val]
+
+    cols = st.columns(3)
+    for col, field in zip(cols, ["Especialidad", "Familia", "Subfamilia"]):
+        with col:
+            data = narrow(field, data)
+    attrs = list(dict.fromkeys(k for x in data for k in x["Características"]))
+    for start in range(0, len(attrs), 4):
+        for field, col in zip(attrs[start:], st.columns(min(4, len(attrs) - start))):
+            with col:
+                val = options(field, [x["Características"].get(field, "—") for x in data], key + "a" + field)
+                data = [x for x in data if x["Características"].get(field, "—") == val]
+    a, b = st.columns([3, 1])
+    code = a.selectbox(
+        T("Material o servicio"),
+        [x["Código"] for x in data],
+        key=key + "code",
+        format_func=lambda v, items=S.resources: v + " · " + items[v]["Descripción"],
+    )
+    x = S.resources[code]
+    places = list(dict.fromkeys(q["Región"] for q in records(code)))
+    region = b.selectbox(T("Región"), places or list(regions), key=key + "region")
+    q = latest(code, region)
+    if q:
+        st.markdown(
+            f"**{q['Precio']:,.2f} {x['Moneda']} / {x['Unidad']}**　 ·　 SYS {x['SYS']}　 ·　 {q['Fecha']}　 ·　 "
+            + T("Vigente" if current(q) else "Vencido")
+            + f" · {q['Vence']}"
+        )
+    else:
+        st.info(T("Pendiente de validación"))
+    return x, q
+
+
+@st.dialog("Activos / Assets", width="large")
+def add_asset(rows, key, version, index):
+    x, q = pick("picker" + str(key), key[2])
+    if not q:
+        return
+    a, b = st.columns(2)
+    qty = a.number_input(T("Cantidad"), min_value=0.01, value=1.0)
+    v = b.number_input(T("Precio unitario"), min_value=0.0, value=q["Precio"], key=q["ID"])
+    link = index is not None and st.checkbox(T("Vincular a la partida seleccionada"))
+    if st.button(T("Incorporar"), type="primary", disabled=not current(q)):
+        rows = deepcopy(rows)
+        if not link:
+            rows.append({**dict.fromkeys(PART_COLUMNS, 0.0), **meta})
+        row = rows[index if link else -1]
+        row.update(
+            {
+                "Cantidad": qty,
+                "Descripción": x["Descripción"] + " · " + " / ".join(x["Características"].values()),
+                "Unidad": x["Unidad"],
+                "Moneda": x["Moneda"],
+                "Catálogo PU": x["Código"] + " · " + str(q["Fecha"]),
+                "PU proyecto": v,
+                "_price": q["ID"],
+            }
+        )
+        save_rows(rows, key, version)
+
+
+def part_tools(editor, key, version):
+    rows = editor.drop(columns="Validación").to_dict("records")
+    a, b, c = st.columns([2, 3, 2], vertical_alignment="bottom")
+    idx = (
+        b.selectbox(
+            T("Partida"),
+            range(len(rows)),
+            format_func=lambda i: f"{i+1} · {rows[i]['Descripción']}",
+            key=f"row{key}_{version}",
+        )
+        if rows
+        else None
+    )
+    if a.button(T("Añadir desde Activos"), icon=":material/add:"):
+        add_asset(rows, key, version, idx)
+    if c.button(T("Duplicar partida"), disabled=not rows):
+        rows.append({**rows[idx], "_id": uid()})
+        save_rows(rows, key, version)
+    st.caption(
+        T("Adjuntar cotización en Archivo · Documentos ficticios. Guardar el borrador para conservar los cambios.")
+    )
+
+
+def statistics(x, q):
+    code = x["Código"]
+    df = pd.DataFrame(records(code, q["Región"])).sort_values("Fecha", kind="stable")
+    vals = df.Precio
+    avg = vals.mean()
+    sd = vals.std(ddof=0)
+    change = (vals.iloc[-1] / vals.iloc[0] - 1) * 100
+    for col, label, v in zip(
+        st.columns(7),
+        ["Mínimo", "Máximo", "Promedio", "Último", "Variación %", "Desv. estándar", "CV %"],
+        [vals.min(), vals.max(), avg, vals.iloc[-1], change, sd, 100 * sd / avg],
+    ):
+        col.metric(T(label), f"{v:.2f}")
+    st.caption(
+        T(
+            "Histórico en turquesa · Proyección ilustrativa discontinua ±10 % · Variación entre primer y último registro"
+        )
+    )
+    future = pd.DataFrame(
+        [dict(Fecha=q["Fecha"] + timedelta(days=i * 30), Precio=q["Precio"] * (1 + 0.025 * i)) for i in range(4)]
+    )
+    future["low"] = future.Precio * 0.9
+    future["high"] = future.Precio * 1.1
+
+    def curve(d):
+        return alt.Chart(d).encode(
+            x="Fecha:T", y=alt.Y("Precio:Q", scale=alt.Scale(zero=False)), tooltip=["Fecha:T", "Precio:Q"]
+        )
+
+    st.altair_chart(
+        (
+            curve(future).mark_area(opacity=0.12, color="#174977").encode(y="low:Q", y2="high:Q")
+            + curve(df).mark_line(point=True, color="#148b84")
+            + curve(future).mark_line(strokeDash=[5, 4], color="#174977")
+        ).properties(height=220),
+        width="stretch",
+    )
+    group = st.radio(T("Comparar"), ["Región", "Especialidad", "Familia"], horizontal=True, format_func=T)
+    if group == "Región":
+        data = [{group: r, "Precio": latest(code, r)["Precio"]} for r in regions if latest(code, r)]
+        measure = "Precio"
+    else:
+        # Comparar cambios relativos intravariante, nunca precios absolutos heterogéneos.
+        data = []
+        for item in S.resources.values():
+            hist = sorted(records(item["Código"], q["Región"]), key=lambda a: a["Fecha"])
+            if len(hist) > 1:
+                data.append({group: item[group], "Δ %": 100 * (hist[-1]["Precio"] / hist[0]["Precio"] - 1)})
+        measure = "Δ %"
+        st.caption(T("Media de variaciones por variante comparable y región"))
+    if data:
+        st.altair_chart(
+            alt.Chart(pd.DataFrame(data).groupby(group, as_index=False).mean())
+            .mark_bar(color="#148b84")
+            .encode(x=measure + ":Q", y=group + ":N", tooltip=[group, measure])
+            .properties(height=200),
             width="stretch",
         )
+    table(df.drop(columns=["ID"]))
+
+
+def library():
+    a, b = st.columns([3, 1])
+    a.title(T("Activos"))
+    role = b.selectbox(T("Perfil simulado"), ["Administrador", "Desarrollador", "Revisor interno"], format_func=T)
+    edit = role != "Revisor interno"
+    approve = role != "Desarrollador"
+    mode = st.radio(
+        T("Vista"),
+        ["Biblioteca", "Nuevo registro", "Validaciones", "Historial", "Carga Excel", "Mantenimiento"],
+        horizontal=True,
+        format_func=T,
+    )
+    if mode in ["Biblioteca", "Historial"]:
+        x, q = pick("lib")
+        if not x:
+            return
+        if mode == "Historial":
+            if q:
+                statistics(x, q)
+            return
+        with st.expander(T("Ficha técnica y respaldo"), expanded=True):
+            st.write(" · ".join(f"{T(k)}: {v}" for k, v in x["Características"].items()))
+            st.caption(
+                T("Responsable")
+                + " · "
+                + S.tasks[x["Especialidad"]]["Responsable"]
+                + " · "
+                + x["Moneda"]
+                + " / "
+                + x["Unidad"]
+                + " · SYS "
+                + x["SYS"]
+            )
+            if q:
+                table([{k: v for k, v in q.items() if k != "ID"}])
+                with st.popover(T("Consultar documento")):
+                    st.write(q["Documento"], q["Fuente"], q["Fecha"], q["Precio"], x["Moneda"], q["Alcance"])
+            table(
+                [
+                    {k: v for k, v in r.items() if k != "ID"}
+                    for r in S.prices
+                    if r["Código"] == x["Código"] and r["Estado"] == "Propuesto"
+                ]
+            )
+    elif mode == "Nuevo registro":
+        sp = options("Especialidad", families, "new_sp")
+        a, b, c = st.columns(3)
+        fam = a.selectbox(T("Familia"), families[sp][1].split("|"))
+        sub = b.text_input(T("Subfamilia"))
+        sys = c.selectbox("SYS", [families[sp][0], *[v for v in SYS_BY_ID if v != families[sp][0]], "—"])
+        desc = a.text_input(T("Descripción"))
+        unit = b.selectbox(T("Unidad"), UNITS)
+        currency = c.selectbox(T("Moneda"), CURRENCIES)
+        specs = st.text_input(T("Características"), placeholder="DN 100 · PN 16")
+    elif mode == "Validaciones":
+        status = st.radio(T("Estado"), ["Propuesto", "Vencido", "Validado"], horizontal=True, format_func=T)
+        data = [
+            r
+            for r in S.prices
+            if (
+                r["Estado"] == status
+                if status != "Vencido"
+                else r["Estado"] == "Validado" and not current(r) and latest(r["Código"], r["Región"]) == r
+            )
+        ]
+        table(
+            [
+                {
+                    **{k: v for k, v in r.items() if k != "ID"},
+                    "Descripción": S.resources[r["Código"]]["Descripción"],
+                }
+                for r in data
+            ]
+        )
+        if status == "Propuesto" and data:
+            idx = st.selectbox(
+                T("Propuesta"),
+                range(len(data)),
+                format_func=lambda i: f"{data[i]['Código']} · {data[i]['Región']} · {data[i]['Precio']} · {i+1}",
+            )
+            if st.button(T("Validar precio"), disabled=not approve):
+                data[idx].update(Estado="Validado", Validador=role, Actualización=today_cl())
+                st.rerun()
+        return
+    elif mode == "Carga Excel":
+        bulk(edit)
+        return
+    else:
+        maintenance(role)
+        return
+    with st.form("price" + mode + (x["Código"] if mode == "Biblioteca" else "")):
+        a, b, c = st.columns(3)
+        v = a.number_input(
+            T("Precio unitario"), min_value=0.01, value=q["Precio"] if mode == "Biblioteca" and q else 1.0
+        )
+        region = b.selectbox(
+            T("Región"), list(regions), index=list(regions).index(q["Región"]) if mode == "Biblioteca" and q else 0
+        )
+        term = c.number_input(T("Vigencia en días"), 1, 730, 90)
+        source = a.text_input(T("Fuente"), "Proveedor 02")
+        doc = b.selectbox(T("Documento"), attachments[1:])
+        place = c.text_input(T("Localidad"))
+        scope = a.text_input(T("Alcance"), "Entrega en obra")
+        note = b.text_input(T("Observaciones"))
+        date = c.date_input(T("Fecha"), today_cl(), max_value=today_cl())
+        if st.form_submit_button(T("Proponer precio"), disabled=not edit):
+            if not source.strip() or (mode == "Nuevo registro" and not all(z.strip() for z in [desc, sub, specs])):
+                st.error(T("Faltan campos obligatorios"))
+                return
+            code = (
+                resource(sp, fam, sub, desc, unit, sys, {"Ficha": specs}, currency)
+                if mode == "Nuevo registro"
+                else x["Código"]
+            )
+            price(
+                code,
+                v,
+                region,
+                age=(today_cl() - date).days,
+                term=term,
+                source=source,
+                doc=doc,
+                notes=note,
+                scope=scope,
+                place=place,
+            )
+            S.asset_notice = code
+            st.rerun()
+
+
+def bulk(edit):
+    file = st.selectbox(T("Archivo de ejemplo"), ["—", "Materiales.xlsx", "Servicios.xlsx"])
+    if file != "—":
+        name = "Arena lavada" if file == "Materiales.xlsx" else "Flete local"
+        preview = []
+        seen = set()
+        for code, desc, v in [
+            ("AC-0001", "Movimientos de tierra", 63),
+            ("NUEVO", name, 39),
+            ("NUEVO", name, 39),
+            ("", "", None),
+        ]:
+            status = (
+                "Faltan campos obligatorios"
+                if not desc or not v
+                else (
+                    "Duplicado"
+                    if desc in seen or any(r["Descripción"] == desc for r in S.resources.values())
+                    else "Actualización" if code in S.resources else "Nuevo"
+                )
+            )
+            seen.add(desc)
+            preview.append(dict(Código=code, Descripción=desc, Precio=v, Estado=status))
+        table(preview)
+        if st.button(T("Confirmar carga"), disabled=not edit or file in S.imports):
+            for row in preview:
+                if row["Estado"] == "Nuevo":
+                    code = (
+                        resource("Civil", "Rellenos", "Áridos", name, "m³", "10", {"Tipo": "Lavada"})
+                        if name == "Arena lavada"
+                        else resource(
+                            "Logística y servicios",
+                            "Transporte de materiales",
+                            "Local",
+                            name,
+                            "día",
+                            "100",
+                            {"Radio": "30 km"},
+                        )
+                    )
+                    price(code, row["Precio"], "Centro", doc=file)
+                elif row["Estado"] == "Actualización":
+                    price(row["Código"], row["Precio"], "Centro", doc=file)
+            S.imports.append(file)
+            S.setdefault("import_log", []).extend([{"Archivo": file, "Fecha": stamp(), **r} for r in preview])
+            st.rerun()
+    st.subheader(T("Registro de carga"))
+    table(S.get("import_log", []))
+
+
+def maintenance(role):
+    sp = options("Especialidad", families, "task")
+    task = S.tasks[sp]
+    a, b, c = st.columns(3, vertical_alignment="bottom")
+    user = a.selectbox(T("Responsable"), users, index=users.index(task["Responsable"]), key="resp" + sp)
+    period = b.number_input(T("Frecuencia en días"), 1, 365, task["Frecuencia"], key="freq" + sp)
+    if c.button(T("Asignar"), disabled=role != "Administrador"):
+        task.update(Responsable=user, Frecuencia=period)
+    latest_prices = {}
+    for quote in S.prices:
+        pair = (quote["Código"], quote["Región"])
+        if quote["Estado"] == "Validado" and (
+            pair not in latest_prices or latest_prices[pair]["Fecha"] <= quote["Fecha"]
+        ):
+            latest_prices[pair] = quote
+    st.caption(
+        T("Vigentes %")
+        + " · "
+        + f"{100*sum(map(current,latest_prices.values()))/max(1,len(latest_prices)):.1f}% · "
+        + T("Por validar")
+        + " · "
+        + str(sum(q["Estado"] == "Propuesto" for q in S.prices))
+    )
+    summary = []
+    todo = []
+    for group, t in S.tasks.items():
+        items = [x for x in S.resources.values() if x["Especialidad"] == group]
+        count = 0
+        for x in items:
+            q = latest(x["Código"])
+            count += any(current(latest_prices.get((x["Código"], region))) for region in regions)
+            if group == sp:
+                day = q["Actualización"] if q else today_cl()
+                due = min(q["Vence"], day + timedelta(days=t["Frecuencia"])) if q else day
+                priority = (
+                    2 * x["Usos"]
+                    + (today_cl() - day).days
+                    + (min(40, q["Precio"] / 100) if q and x["Moneda"] == "USD" else 0)
+                    + 100 * (due <= today_cl())
+                )
+                todo.append(
+                    {
+                        "Código": x["Código"],
+                        "Descripción": x["Descripción"],
+                        "Actualización": day,
+                        "Próxima revisión": due,
+                        "Prioridad": round(priority),
+                        "Estado": "Pendiente" if due <= today_cl() else "Programado",
+                    }
+                )
+        summary.append(
+            {
+                "Especialidad": group,
+                **t,
+                "Cobertura": f"{count}/{len(items)}",
+                "Vigentes %": round(100 * count / len(items), 1),
+                "Por validar": sum(
+                    r["Estado"] == "Propuesto" and S.resources[r["Código"]]["Especialidad"] == group
+                    for r in S.prices
+                ),
+            }
+        )
+    table(summary)
+    table(sorted(todo, key=lambda x: -x["Prioridad"]))
+
+
+# Las etapas A/B/0 son hitos de revisión por proyecto de sesión, distintos
+# del correlativo de ingeniería. La liberación copia los datos autorizados.
+def stage(p):
+    return S.stages.get(p, "Rev. A · Desarrollo")
+
+
+def official(p):
+    return stage(p) == "Rev. 0 · Oficial"
+
+
+def messages(p):
+    return [m for m in S.threads if m["Proyecto"] == p and (not S.client or m["Origen"] == "Externo")]
+
+
+def snapshot(p):
+    return S.publications[p] if S.get("client") == p else None
+
+
+def log_event(p, event):
+    S.events.append({"Proyecto": p, "Fecha": stamp(), "Revisión": stage(p), "Acción": event})
+
+
+def publish(p, event):
+    if S.profile != "Jefe de proyecto" or official(p):
+        return
+    if event == "Suspender":
+        S.access[p] = False
+    elif event == "Habilitar":
+        S.access[p] = p in S.publications
+    elif event == "Desarrollar B":
+        S.stages[p] = "Rev. B · Desarrollo"
+    elif event == "Emitir 0":
+        if stage(p) != "Rev. B · Emitida":
+            return
+        S.stages[p] = "Rev. 0 · Oficial"
+        S.access[p] = False
+        S.setdefault("archive15", {})[p] = deepcopy(messages(p))
+    else:
+        S.stages[p] = {"Liberar A": "Rev. A · Liberada", "Emitir B": "Rev. B · Emitida"}.get(event, stage(p))
+        S.publications[p] = deepcopy(
+            dict(
+                record=get_project(p),
+                stage=stage(p),
+                time=stamp(),
+                contracts=project_contract_rows(p),
+                fx=fx_settings(p),
+                removed=removed_reference_costs(p),
+                parts={
+                    (c, s): detail(p, c, s).to_dict("records")
+                    for c in project_contract_by_id(p)
+                    for s in SYS_BY_ID
+                    if (p, c, s) in S.sys_drafts or s in CONTRACT_SYS.get(c, ())
+                },
+            )
+        )
+    log_event(p, event)
+
+
+def inspector_list():
+    a, b = st.columns([3, 2])
+    a.title("Inspector")
+    roles = ["Desarrollador", "Revisor interno", "Jefe de proyecto"]
+    S.profile = b.selectbox(
+        T("Perfil simulado"), roles, index=roles.index(S.profile), format_func=T, key="sim_role"
+    )
+    data = []
+    for r in project_records():
+        p = r["Proyecto"]
+        msgs = messages(p)
+        data.append(
+            {
+                **{k: r[k] for k in ["Código", "Proyecto", "Responsable", "Estado"]},
+                "Revisión": rev(r) + " · " + stage(p),
+                **{k: sum(m["Estado"] == k for m in msgs) for k in ["Pendiente", "Respondida", "Resuelta"]},
+                "Acceso externo": "✓" if S.access.get(p) else "—",
+            }
+        )
+    table(data)
+    projects = [r["Proyecto"] for r in project_records()]
+    p = st.selectbox(
+        T("Proyecto"), projects, index=projects.index(S.get("last_inspector", projects[0])), key="inspect_project"
+    )
+    st.button(T("Abrir Inspector"), type="primary", on_click=start_inspector, args=(p,))
+    with st.container(border=True):
+        st.markdown(f"**{stage(p)}** · " + T("Revisión de trabajo sin validez contractual"))
+        if S.profile == "Jefe de proyecto" and not official(p):
+            actions = {
+                "Rev. A · Desarrollo": ["Liberar A"],
+                "Rev. A · Liberada": ["Desarrollar B"],
+                "Rev. B · Desarrollo": ["Publicar avance", "Emitir B"],
+                "Rev. B · Emitida": ["Emitir 0"],
+            }[stage(p)]
+            if p in S.publications:
+                actions.append("Suspender" if S.access.get(p) else "Habilitar")
+            cols = st.columns(4)
+            for col, event in zip(cols, actions):
+                col.button(T(event), on_click=publish, args=(p, event))
+        if p in S.publications:
+            pub = S.publications[p]
+            st.caption(T("Publicación autorizada") + " · " + pub["stage"] + " · " + pub["time"])
+        if S.access.get(p) and not official(p):
+            st.button(T("Simular sesión de cliente"), on_click=start_inspector, args=(p, True))
+        with st.expander(T("Historial")):
+            table([e for e in S.events if e["Proyecto"] == p])
+            for m in messages(p):
+                st.text(
+                    f"{m['Fecha']} · {m['Revisión']} · {m['Contrato']}/{m['SYS']} · {m['Partida']} · {m['Autor']} · {m['Origen']} · {m['Estado']}\n{m['Texto']}"
+                )
+                for reply in m["Respuestas"]:
+                    st.text("↳ " + reply["Fecha"] + " · " + reply["Autor"] + " · " + reply["Texto"])
+
+
+def start_inspector(p, external=False):
+    if external and (not S.access.get(p) or official(p)):
+        return
+    S.last_inspector = p
+    S.client = p if external else None
+    S.lang15 = S.get("language", "Español")
+    S.focus15 = None
+    open_project(p)
+    set_capex_view("inspect")
+
+
+def exit_doc():
+    if S.client:
+        S.client = None
+        S.language = S.lang15
+        go("Inspector")
+    elif S.capex_view == "inspect" and not S.get("capex_overlay_stack"):
+        go("Inspector")
+    else:
+        close_overlay()
+
+
+def locate(m):
+    S.focus15 = m["item"]
+    open_overlay("inspect")
+
+
+review_component = st.components.v2.component(
+    "review_lines",
+    html='<div class="review"></div>',
+    css=AREA_CSS + """
+.sys-table th{white-space:normal}.sys-table td{padding:4px 7px;vertical-align:middle}
+.review button,.review input,.review select{font:inherit;border:1px solid #c2d1db;background:white;border-radius:4px;padding:4px 8px;color:#153044}
+.review button{cursor:pointer}.review button:hover{background:#dcf3ee}
+.review .arrow{font-weight:bold;padding:1px 4px;border:0;background:transparent}
+.review .panel td{background:#edf5f7;white-space:normal;text-align:left;padding:8px 12px}
+.review .note{padding:6px 0;border-bottom:1px solid #c7d8df;overflow-wrap:anywhere}
+.review .reply{margin:4px 14px;color:#365968}
+.review form{display:flex;gap:6px;margin-top:5px}.review input{flex:1;min-width:100px}
+""",
+    js="""
+export default function({parentElement,data,setTriggerValue}){
+ const root=parentElement.querySelector('.review');
+ root.innerHTML=data.html;
+ for(const btn of root.querySelectorAll('.arrow')){
+   const panel=btn.closest('tr').nextElementSibling;
+   btn.onclick=()=>{panel.hidden=!panel.hidden;btn.textContent=(panel.hidden?'▸':'▾')+btn.dataset.count};
+   if(data.focus===btn.dataset.item){btn.click();setTimeout(()=>btn.scrollIntoView({block:'center'}),110)}
+ }
+ root.onsubmit=e=>{
+   e.preventDefault();const f=e.target;
+   setTriggerValue('action',{item:f.dataset.item,id:f.dataset.id,kind:e.submitter.value,
+    text:f.querySelector('input')?.value||'',visibility:f.querySelector('select')?.value||'Interno'});
+ };
+}
+""",
+)
+
+
+def review_action(key, p, c, s):
+    ev = S.get(key, {}).get("action")
+    if not ev or official(p):
+        return
+    if S.client and (S.client != p or not S.access.get(p)):
+        return
+    item = ev["item"]
+    row = next((r for r in detail(p, c, s).to_dict("records") if r["_id"] == item), None)
+    if not row:
+        return
+    role = "Cliente" if S.client else S.profile
+    text = ev["text"].strip()
+    kind = ev["kind"]
+    S.focus15 = item
+    if kind == "edit" and role == "Desarrollador" and not is_archived(p):
+        open_issue(c, s, item)
+        return
+    m = next((m for m in messages(p) if m["ID"] == ev["id"] and m["item"] == item), None)
+    author = {
+        "Cliente": "Cliente 01",
+        "Desarrollador": "Usuario 01",
+        "Revisor interno": "Usuario 02",
+        "Jefe de proyecto": "Usuario 03",
+    }[role]
+    entry = dict(
+        Fecha=stamp(),
+        Autor=author,
+        Perfil=role,
+        Texto=text,
+        Revisión=snapshot(p)["stage"] if S.client else stage(p),
+    )
+    if kind == "new" and text:
+        visible = "Externo" if S.client or ev["visibility"] == "Externo" else "Interno"
+        S.threads.append(
+            dict(
+                **entry,
+                ID=uid(),
+                Proyecto=p,
+                Contrato=c,
+                SYS=s,
+                item=item,
+                Partida=row["Descripción"],
+                Origen=visible,
+                Estado="Pendiente",
+                Respuestas=[],
+            )
+        )
+    elif m and m["Estado"] != "Resuelta":
+        if kind == "reply" and text:
+            m["Respuestas"].append(entry)
+            m["Estado"] = "Pendiente" if S.client else "Respondida"
+        elif kind == "close" and role in ["Jefe de proyecto", "Revisor interno"]:
+            m.update(Estado="Resuelta", Cierre=stamp(), Revisor=author)
+
+
+def review_table(p, c, s):
+    key = f"review_{bool(S.client)}_{p}_{c}_{s}"
+    head = "".join(f"<th>{escape(T(h))}</th>" for h in PART_COLUMNS)
+    html = f'<div class="sys-scroll"><table class="sys-table"><thead><tr>{head}<th></th></tr></thead><tbody>'
+
+    def safe(x):
+        return escape(str(x))
+
+    def note(m):
+        return f"<b>{safe(T(m['Autor']))} · {safe(T(m['Perfil']))}</b>　{m['Fecha']} · {safe(m['Revisión'])}　{safe(m['Texto'])}"
+
+    for row in detail(p, c, s).to_dict("records"):
+        item = row["_id"]
+        msgs = [m for m in messages(p) if m["item"] == item and m["Contrato"] == c and m["SYS"] == s]
+        color = "#8999a4" if not msgs else "#bf8300" if any(m["Estado"] != "Resuelta" for m in msgs) else "#13845c"
+        count = str(len(msgs)) if msgs else ""
+        cells = "".join(f"<td>{T(doc_cell(row[h]))}</td>" for h in PART_COLUMNS)
+        html += f'<tr>{cells}<td><button type="button" class="arrow" style="color:{color}" data-item="{item}" data-count="{count}">▸{count}</button></td></tr><tr class="panel" hidden><td colspan="{len(PART_COLUMNS)+1}">'
+        for m in msgs:
+            html += f'<div class="note">{note(m)}　· {T(m["Origen"])} · {T(m["Estado"])}'
+            for reply in m["Respuestas"]:
+                html += '<div class="reply">↳ ' + note(reply) + "</div>"
+            if not official(p) and m["Estado"] != "Resuelta":
+                html += f'<form data-item="{item}" data-id="{m["ID"]}"><input placeholder="{T("Respuesta")}"><button value="reply">{T("Responder")}</button>'
+                if not S.client and S.profile != "Desarrollador":
+                    html += f'<button value="close">{T("Resolver")}</button>'
+                html += "</form>"
+            html += "</div>"
+        if not official(p):
+            html += f'<form data-item="{item}" data-id=""><input placeholder="{T("Nueva observación")}">'
+            if not S.client:
+                html += f'<select><option value="Interno">{T("Interno")}</option><option value="Externo">{T("Externo")}</option></select>'
+            html += f'<button value="new">{T("Comentar")}</button>'
+            if not S.client and S.profile == "Desarrollador" and not is_archived(p):
+                html += f'<button value="edit">{T("Ir a partida")}</button>'
+            html += "</form>"
+        html += "</td></tr>"
+    review_component(
+        key=key,
+        data={"html": html + "</tbody></table></div>", "focus": S.get("focus15")},
+        on_action_change=lambda: review_action(key, p, c, s),
+    )
+
+
+def diagnostics(p):
+    errors, warns, color = validation_state(p)
+    msgs = messages(p)
+    pending = sum(m["Estado"] != "Resuelta" for m in msgs)
+    with st.container(border=True, gap=None):
+        status = "Revisión pendiente" if errors or warns else "Validación satisfactoria"
+        labels = [
+            f"🔴 {errors} " + ("Error" if errors == 1 else "Errores"),
+            f"🟡 {warns} " + ("Advertencia" if warns == 1 else "Advertencias"),
+            f"🔵 Inspector · {pending} " + ("Pendiente" if pending == 1 else "Pendientes"),
+            ("🟢 " if not errors and not warns else "") + status,
+        ]
+        for col, label in zip(st.columns([1, 1.4, 1.9, 2]), labels):
+            col.markdown("**" + T(label) + "**")
+    with st.container(key="diagnostic", gap=None):
+        filters = ["Todas", "Errores", "Advertencias", "Observaciones del Inspector"]
+        f = st.radio(
+            T("Filtros"),
+            filters,
+            horizontal=True,
+            format_func=T,
+            key="console_filter",
+            label_visibility="collapsed",
+        )
+        shown = 0
+        for code, kind, c, s, desc, message in open_issues(p):
+            err = kind == "Error"
+            if f not in (filters[0], filters[1 if err else 2]):
+                continue
+            shown += 1
+            a, b, d = st.columns([6, 1.4, 1.6], vertical_alignment="center")
+            a.markdown(("🔴 " if err else "🟡 ") + T(f"**{code} · {message}**　Contrato {c} · SYS {s} · {desc}"))
+            b.button(
+                T("Ir a partida"), key="issue_go_" + code, on_click=open_issue, args=(c, s, code), width="stretch"
+            )
+            if err:
+                d.button(
+                    T("Resolver prueba"),
+                    key="issue_resolve_" + code,
+                    on_click=resolve_demo_issue,
+                    args=(p, code),
+                    width="stretch",
+                )
+            else:
+                if d.button(T("Justificar"), key="justify" + code, width="stretch"):
+                    S.reason15 = None if S.get("reason15") == (p, code) else (p, code)
+                if S.get("reason15") == (p, code):
+                    left, right = st.columns([6, 2], vertical_alignment="bottom")
+                    reason = left.text_input(T("Justificación"), key="why" + p + code)
+                    right.button(
+                        T("Aceptar advertencia"),
+                        key="accept" + code,
+                        disabled=not reason.strip(),
+                        on_click=resolve_demo_issue,
+                        args=(p, code, reason.strip()),
+                    )
+        if f in (filters[0], filters[3]):
+            for m in msgs:
+                shown += 1
+                c, s = m["Contrato"], m["SYS"]
+                x = next(
+                    (x for x in lines(p) if x["_id"] == m["item"] and x["Contrato"] == c and x["SYS"] == s), None
+                )
+                a, b, d = st.columns([6, 1.4, 1.6], vertical_alignment="center")
+                a.text(
+                    "🔵 "
+                    + T(f"{m['Autor']} · {m['Origen']} · {m['Estado']} · Contrato {c} · SYS {s} · ")
+                    + T((x or m)["Descripción" if x else "Partida"])
+                    + " · "
+                    + m["Texto"]
+                )
+                b.button(
+                    T("Ir a partida"),
+                    key="go" + m["ID"],
+                    disabled=not x,
+                    on_click=open_issue,
+                    args=(c, s, m["item"]),
+                    width="stretch",
+                )
+                d.button(
+                    "Inspector", key="see" + m["ID"], disabled=not x, on_click=locate, args=(m,), width="stretch"
+                )
+        if not shown:
+            st.caption(T("Sin registros"))
+    if get_project(p)["Demo"] and not is_archived(p):
+        st.button(
+            T("Restablecer incidencias de prueba"), key="reset_console", on_click=reset_demo_issues, args=(p,)
+        )
+
+
+st.markdown(
+    """<style>
+body:has(.st-key-doc_pin) [data-testid="stHeader"]{background:#f3f6f8!important}
+[data-testid="stLayoutWrapper"]:has(> .st-key-doc_pin), .st-key-capex_document > .st-key-doc_pin {position:sticky!important;top:3.7rem;z-index:90;box-shadow:0 -60px 0 0 #f3f6f8;background:#f3f6f8;padding:6px 0 21px;border-bottom:1px solid #ccdbe2}
+.st-key-diagnostic button {min-height:1.75rem!important;padding:2px 5px!important}
+.st-key-diagnostic p,.st-key-diagnostic pre {font-size:13px!important;line-height:1.3}
+.st-key-diagnostic [data-testid="stHorizontalBlock"] {border-bottom:1px solid #dce5eb;padding:3px 0}
+.st-key-doc_pin [data-testid="stCaptionContainer"] p {margin:0}
+</style>""",
+    unsafe_allow_html=True,
+)
+if S.client:
+    project = S.client
+    page = "CAPEX"
+    S.capex_view = "inspect"
+    st.markdown(
+        "<style>[data-testid=stSidebar], [data-testid=stSidebarCollapsedControl], [data-testid=stToolbar], [data-testid=stHeader]{display:none!important}</style>",
+        unsafe_allow_html=True,
+    )
+else:
+    with st.sidebar:
+        st.markdown(
+            T(
+                '<div class="brand"><div class="brandmark">EP</div><div><div class="brandname">Engineering<br>Portal</div><div class="brandversion">V0.1 Alpha</div></div></div>'
+            ),
+            unsafe_allow_html=True,
+        )
+        st.radio("Idioma / Language", ["Español", "English"], horizontal=True, key="language")
+        st.caption(T("ESPACIO DE TRABAJO"))
+        page = st.session_state.page
+        with st.container(key="sidebar_nav", gap=None):
+            for entry in PAGES:
+                st.button(
+                    T(entry),
+                    key=f"nav_{entry}",
+                    width="stretch",
+                    type=(
+                        "primary"
+                        if entry
+                        == (
+                            (
+                                "Historial de proyectos"
+                                if is_archived(st.session_state.get("project", ""))
+                                else "Proyectos activos"
+                            )
+                            if page == "CAPEX"
+                            else page
+                        )
+                        else "secondary"
+                    ),
+                    on_click=go,
+                    args=(entry,),
+                )
         st.divider()
-    st.markdown(T("**Usuario 01**"))
-    st.caption(T("Perfil de demostración · Sin autenticación"))
+        project = st.session_state.get("project", "Proyecto A")
+        if page == "CAPEX":
+            st.caption(T("CAPEX en consulta" if is_archived(project) else "Proyecto activo"))
+            st.markdown(T(f"**{escape(project)}**"))
+            st.button(
+                T("Volver a proyectos"),
+                key="sidebar_back_projects",
+                icon=":material/arrow_back:",
+                on_click=back_projects,
+                width="stretch",
+            )
+            st.divider()
+        st.markdown(T("**Usuario 01**"))
+        st.caption(T("Perfil de demostración · Sin autenticación"))
+
 
 if not (
     page == "CAPEX"
@@ -1548,6 +2663,7 @@ if not (
         "rates",
         "contract",
         "sys_detail",
+        "inspect",
         "bases",
         "visualize",
         "console",
@@ -1782,7 +2898,7 @@ elif page == "CAPEX":
         st.caption(
             T(
                 f"{project} · Revisión {rev(record)} · Moneda USD · Datos ficticios"
-                + (" · Solo consulta" if archived or view == "visualize" else "")
+                + (" · Solo consulta" if archived or view in ("visualize", "inspect") else "")
             )
         )
 
@@ -1800,12 +2916,12 @@ elif page == "CAPEX":
             errors, warnings, color = validation_state(project)
             badge = "🔴" if errors else "🟡" if warnings else "🟢"
             st.button(
-                T(f"{badge} Console"),
+                T(f"{badge} Consola"),
                 key="open_console",
                 width="stretch",
                 on_click=open_overlay,
                 args=("console",),
-                help=f"{errors} errores y {warnings} warnings simulados",
+                help=T(f"{errors} errores · {warnings} advertencias"),
             )
 
     def doc_cell(value):
@@ -1845,41 +2961,52 @@ elif page == "CAPEX":
     def doc_sub(title):
         st.markdown(T(f'<div class="doc-sub">{escape(title)}</div>'), unsafe_allow_html=True)
 
-    if view == "visualize":
+    if view in ("visualize", "inspect"):
         with st.container(key="capex_document", gap="small"):
-            back, title, total = st.columns([1.0, 5.0, 2.0], vertical_alignment="center")
-            with back:
-                st.button(
-                    T("Volver"),
-                    icon=":material/arrow_back:",
-                    key="back_overlay",
-                    width="stretch",
-                    on_click=close_overlay,
-                )
-            with title:
-                st.markdown(
-                    T('<h1 class="direct-title" style="padding:0;margin:0;font-size:30px;">CAPEX completo</h1>'),
-                    unsafe_allow_html=True,
-                )
-            with total:
-                _, _, color = validation_state(project)
-                st.markdown(
+            with st.container(key="doc_pin", gap=None):
+                back, title, total = st.columns([1.5, 5, 2], vertical_alignment="center")
+                back.button(T("Cerrar sesión" if S.client else "Volver"), key="back_overlay", on_click=exit_doc)
+                title.markdown(
                     T(
-                        f'<div class="direct-total" style="color:{color}"><small>CAPEX de referencia</small><strong>{DEMO_TOTAL}</strong></div>'
+                        '<h1 class="direct-title" style="padding:0;margin:0;font-size:28px;">'
+                        + ("Engineering Portal · " if S.client else "Inspector · " if view == "inspect" else "")
+                        + "CAPEX completo</h1>"
                     ),
                     unsafe_allow_html=True,
                 )
-            context()
-            st.caption(
-                T(
-                    f"{record['Código']} · {record['Etapa']} · {record['Estado']} · Entrega {record['Entrega'].strftime('%d-%m-%Y')} · Avance declarado {record['Avance']}%"
+                color = "#153044" if S.client else validation_state(project)[2]
+                total.markdown(
+                    f'<div class="direct-total" style="color:{color}"><strong>{DEMO_TOTAL}</strong></div>',
+                    unsafe_allow_html=True,
                 )
-            )
-            st.caption(
-                T(
-                    "Vista continua de solo lectura · Partidas de ejemplo y borradores SYS guardados. Importes estáticos sin motor de cálculo."
+                info = [
+                    f"{record['Código']} · {escape(project)} · Revisión {rev(record)} · USD · Solo consulta · Datos ficticios"
+                ]
+                if not S.client:
+                    info.append(
+                        f"{escape(record['Etapa'])} · {record['Estado']} · Entrega {record['Entrega']:%d-%m-%Y} · Avance declarado {record['Avance']}%"
+                    )
+                if view == "inspect":
+                    info.append(
+                        (
+                            snapshot(project)["stage"] + " · Cliente"
+                            if S.client
+                            else stage(project) + " · " + S.profile
+                        )
+                        + " · Perfil simulado · Revisión de trabajo sin validez contractual"
+                    )
+                st.markdown(
+                    '<div style="font-size:13px;line-height:19px;color:#405d71;padding-top:6px">'
+                    + "<br>".join(T(x) for x in info)
+                    + "</div>",
+                    unsafe_allow_html=True,
                 )
-            )
+            if not S.client:
+                st.caption(
+                    T(
+                        "Vista continua de solo lectura · Partidas de ejemplo y borradores SYS guardados. Importes estáticos sin motor de cálculo."
+                    )
+                )
             if removed_reference_costs(project):
                 st.warning(
                     T(
@@ -1972,7 +3099,10 @@ elif page == "CAPEX":
                             continue
                         any_parts = True
                         doc_sub(f"SYS {row[0]} · {row[1]} — Partidas")
-                        doc_table(PART_COLUMNS, data.itertuples(index=False, name=None))
+                        if view == "inspect":
+                            review_table(project, contract, row[0])
+                        else:
+                            doc_table(PART_COLUMNS, data.itertuples(index=False, name=None))
                     if not any_parts:
                         st.caption(
                             T("Sin partidas registradas. Los SYS vacíos se muestran en el resumen anterior.")
@@ -2095,14 +3225,8 @@ elif page == "CAPEX":
                         ("Método de cálculo", "Pendiente de implementación según instructivo"),
                     ],
                 )
-            st.button(
-                T("Volver"),
-                icon=":material/arrow_back:",
-                key="back_overlay_bottom",
-                width="content",
-                on_click=close_overlay,
-            )
-
+            if not S.client:
+                st.button(T("Volver"), key="back_overlay_bottom", on_click=exit_doc)
     elif view == "console":
         back, title, visual, total = st.columns([1, 4, 1.4, 2], vertical_alignment="center")
         with back:
@@ -2115,7 +3239,7 @@ elif page == "CAPEX":
             )
         with title:
             st.markdown(
-                T('<h1 class="direct-title" style="padding:0;margin:0;font-size:30px;">Console</h1>'),
+                T('<h1 class="direct-title" style="padding:0;margin:0;font-size:30px;">Consola</h1>'),
                 unsafe_allow_html=True,
             )
         with visual:
@@ -2136,95 +3260,7 @@ elif page == "CAPEX":
                 unsafe_allow_html=True,
             )
         context()
-        st.caption(
-            T(
-                "Validación simulada · Incidencias ficticias para ensayar el flujo; no hay reglas automáticas todavía."
-            )
-        )
-        errors, warnings, _ = validation_state(project)
-        with st.container(border=True, gap="small"):
-            a, b, c = st.columns(3)
-            with a:
-                st.markdown(
-                    T(f'<div style="color:#b42332;font-weight:650">🔴 {errors} errores</div>'),
-                    unsafe_allow_html=True,
-                )
-            with b:
-                st.markdown(
-                    T(f'<div style="color:#9a650c;font-weight:650">🟡 {warnings} warnings</div>'),
-                    unsafe_allow_html=True,
-                )
-            with c:
-                st.markdown(
-                    T(
-                        f'<div style="color:#16704b;font-weight:650">{"Sin incidencias simuladas" if not errors and not warnings else "Revisión pendiente"}</div>'
-                    ),
-                    unsafe_allow_html=True,
-                )
-            filt = st.radio(
-                T("Mostrar"),
-                ["Todas", "Errores", "Warnings"],
-                horizontal=True,
-                key="console_filter",
-                label_visibility="collapsed",
-                format_func=T,
-            )
-            issues = [
-                i
-                for i in open_issues(project)
-                if filt == "Todas"
-                or (filt == "Errores" and i[1] == "Error")
-                or (filt == "Warnings" and i[1] == "Warning")
-            ]
-            if not issues:
-                st.caption(T("No hay incidencias en esta selección."))
-            for code, severity, contract, sys_id, description, message in issues:
-                col1, col2, col3 = st.columns([5, 1.2, 1.7], vertical_alignment="center")
-                with col1:
-                    color = "#b42332" if severity == "Error" else "#9a650c"
-                    st.markdown(
-                        T(
-                            f'<div style="font-size:14px;color:{color};font-weight:650">⚠ {escape(severity)} · {escape(message)}</div>'
-                        ),
-                        unsafe_allow_html=True,
-                    )
-                    st.caption(T(f"Contrato {contract} · SYS {sys_id} · {description}"))
-                with col2:
-                    st.button(
-                        T("Ir a partida"),
-                        icon=":material/arrow_forward:",
-                        key=f"issue_go_{code}",
-                        width="stretch",
-                        on_click=open_issue,
-                        args=(contract, sys_id, code),
-                    )
-                with col3:
-                    if not archived:
-                        if severity == "Warning":
-                            reason = st.text_input(T("Justificación"), key="why" + project + code)
-                            st.button(
-                                T("Aceptar warning"),
-                                disabled=not reason.strip(),
-                                key="accept" + code,
-                                on_click=resolve_demo_issue,
-                                args=(project, code, reason.strip()),
-                            )
-                        else:
-                            st.button(
-                                T("Resolver prueba"),
-                                key=f"issue_resolve_{code}",
-                                width="stretch",
-                                on_click=resolve_demo_issue,
-                                args=(project, code),
-                            )
-                st.divider()
-            if record["Demo"] and not archived:
-                st.button(
-                    T("Restablecer incidencias de prueba"),
-                    key="reset_console",
-                    on_click=reset_demo_issues,
-                    args=(project,),
-                )
+        diagnostics(project)
         quality(project)
         st.button(
             T("Exportar Excel"),
@@ -2236,7 +3272,7 @@ elif page == "CAPEX":
         if errors:
             st.error(T("Exportación bloqueada por errores simulados pendientes."))
         elif warnings:
-            st.warning(T("Exportación condicionada a la revisión de warnings simulados."))
+            st.warning(T("Exportación condicionada a la revisión de advertencias simuladas."))
         else:
             st.success(T("Sin bloqueo de validación simulada. Exportación real pendiente de implementar."))
     elif view == "reports":
@@ -2345,7 +3381,7 @@ elif page == "CAPEX":
                 errors, warnings, color = validation_state(project)
                 label = "CAPEX total · Ref. anterior" if removed_reference_costs(project) else "CAPEX total"
                 status = (
-                    f"{errors} errores · {warnings} warnings"
+                    f"{errors} errores · {warnings} advertencias"
                     if errors or warnings
                     else "Sin incidencias simuladas"
                 )
@@ -2417,7 +3453,7 @@ elif page == "CAPEX":
                                     args=(project,),
                                 )
                                 if errors or warnings:
-                                    st.caption(T("Resuelve primero las incidencias simuladas en Console."))
+                                    st.caption(T("Resuelve primero las incidencias simuladas en Consola."))
             with st.container(border=True, gap="small"):
                 header = """<thead><tr><th rowspan="2">Contrato</th><th rowspan="2">Descripción</th>
                 <th colspan="2">Compras directas</th><th>Compras contratista</th>
@@ -2741,6 +3777,10 @@ elif page == "CAPEX":
                                 ),
                                 unsafe_allow_html=True,
                             )
+                    if S.get("focus_issue") in initial["_id"].tolist():
+                        i = initial["_id"].tolist().index(S.focus_issue)
+                        initial.loc[i, "Validación"] = "🔵 ➜"
+                        st.info(f"➜ {i+1} · {initial.iloc[i]['Descripción']}")
                     editor = st.data_editor(
                         initial,
                         key=f"sys_editor_{project}_{contract}_{sys_id}_{draft_version}",
@@ -2750,6 +3790,11 @@ elif page == "CAPEX":
                         row_height=30,
                         disabled=True if archived else ["Validación", "Total USD (ref.)", "Catálogo PU"],
                         column_config={
+                            "_id": None,
+                            "_price": None,
+                            "PU proyecto": st.column_config.NumberColumn(
+                                T("PU proyecto"), min_value=0.0, format="localized"
+                            ),
                             "Catálogo PU": st.column_config.TextColumn(T("Catálogo PU"), width="medium"),
                             "Respaldo": st.column_config.SelectboxColumn(
                                 T("Respaldo"), options=proof, default=proof[0], required=True
@@ -3130,6 +4175,12 @@ elif page == "CAPEX":
                     )
 
 
+elif page == "Inspector":
+    inspector_list()
+elif page == "Activos":
+    if "asset_notice" in S:
+        st.success(S.pop("asset_notice") + " · " + T("Pendiente de validación"))
+    library()
 elif page == "Análisis":
     analysis()
 elif page == "Reportes":
