@@ -3,15 +3,65 @@ import streamlit as st
 import pandas as pd
 import altair as alt
 from html import escape
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 st.set_page_config(page_title="Engineering Portal", page_icon=":material/domain:", layout="wide", initial_sidebar_state="expanded")
 
-PAGES = ["Inicio", "Proyectos", "CAPEX", "Análisis", "Reportes", "Usuarios", "Configuración"]
+PAGES = ["Inicio", "Proyectos activos", "Historial de proyectos", "Análisis", "Reportes", "Usuarios", "Configuración"]
 PROJECTS = [
     {"Código":"PR-001", "Proyecto":"Proyecto A", "Disciplina":"Multidisciplinario", "Etapa":"Ingeniería básica", "Estado":"En desarrollo"},
     {"Código":"PR-002", "Proyecto":"Proyecto B", "Disciplina":"Multidisciplinario", "Etapa":"Conceptual", "Estado":"Borrador"},
     {"Código":"PR-003", "Proyecto":"Proyecto C", "Disciplina":"Multidisciplinario", "Etapa":"Ingeniería básica", "Estado":"En revisión"},
 ]
+def today_cl():
+    return datetime.now(ZoneInfo("America/Santiago")).date()
+
+def project_records():
+    if "project_records" not in st.session_state:
+        today = today_cl()
+        st.session_state.project_records = [
+            {**p, "Inicio": today-timedelta(days=12+i*3),
+             "Entrega": today+timedelta(days=[31,5,12][i]),
+             "Responsable": f"Usuario 0{i+1}", "Avance": [65,0,85][i],
+             "Alcance": "Estimado de demostración", "Demo": True, "Aprobación": None}
+            for i,p in enumerate(PROJECTS)
+        ]
+    return st.session_state.project_records
+
+def get_project(name):
+    return next((p for p in project_records() if p["Proyecto"] == name), None)
+
+def is_archived(name):
+    record = get_project(name)
+    return bool(record and record["Estado"] == "Aprobado")
+
+def active_projects():
+    return [p for p in project_records() if p["Estado"] != "Aprobado"]
+
+def days_left(record):
+    return (record["Entrega"] - (record["Aprobación"] or today_cl())).days
+
+def update_project(name, status, progress):
+    record = get_project(name)
+    if record and not is_archived(name):
+        record["Estado"] = status
+        record["Avance"] = int(progress)
+
+def archive_project(name):
+    record = get_project(name)
+    if not record or record["Estado"] != "En revisión":
+        return
+    # Bloquea las cotizaciones aplicadas, sin sustituir las ya congeladas.
+    for currency in FX_NAMES:
+        if currency not in fx_settings(name)["frozen"]:
+            update_fx(name, "freeze", currency)
+    record["Estado"] = "Aprobado"
+    record["Avance"] = 100
+    record["Aprobación"] = today_cl()
+    go("Historial de proyectos")
+    st.session_state.archive_notice = f"{record['Código']} archivado para consulta."
+
 ROWS = [
     ["01.01","Civil","Movimiento de tierras","m³",1200, 25, 30000],
     ["01.02","Civil","Fundaciones","m³",240,450,108000],
@@ -74,15 +124,52 @@ CONTRACT_SYS = {
     "004": ("95",),
     "005": ("70", "93", "100"),
 }
+def all_project_contract_rows(project):
+    """Historial de códigos asignados: incluye contratos retirados."""
+    record = get_project(project)
+    return (CONTRACT_ROWS if record and record["Demo"] else []) + st.session_state.get("created_contracts", {}).get(project, [])
+
 def project_contract_rows(project):
-    """Contratos de demostración más los creados en la sesión del proyecto."""
-    return CONTRACT_ROWS + st.session_state.get("created_contracts", {}).get(project, [])
+    removed = st.session_state.get("removed_contracts", {}).get(project, {})
+    names = st.session_state.get("contract_names", {}).get(project, {})
+    return [(r[0], names.get(r[0], r[1]), *r[2:]) for r in all_project_contract_rows(project) if r[0] not in removed]
 
 def project_contract_by_id(project):
     return {r[0]: r for r in project_contract_rows(project)}
 
 def next_contract_code(project):
-    return str(max(int(r[0]) for r in project_contract_rows(project)) + 1).zfill(3)
+    return str(max((int(r[0]) for r in all_project_contract_rows(project)), default=0) + 1).zfill(3)
+
+def contract_name_error(project, name, ignore=None):
+    if not name:
+        return "Ingresa una descripción."
+    if any(r[0] != ignore and r[1].casefold() == name.casefold() for r in project_contract_rows(project)):
+        return "Ya existe un contrato con esa descripción."
+    return None
+
+def rename_contract(project, code, name):
+    if is_archived(project) or code not in project_contract_by_id(project):
+        return False
+    if contract_name_error(project, name, ignore=code):
+        return False
+    names = dict(st.session_state.get("contract_names", {}))
+    names[project] = {**names.get(project, {}), code: name}
+    st.session_state.contract_names = names
+    return True
+
+def remove_contract(project, code):
+    row = project_contract_by_id(project).get(code)
+    if is_archived(project) or row is None:
+        return False
+    # Baja lógica: conserva código, datos y borradores asociados; no los expone en la cartera activa.
+    removed = dict(st.session_state.get("removed_contracts", {}))
+    removed[project] = {**removed.get(project, {}), code: row}
+    st.session_state.removed_contracts = removed
+    return True
+
+def removed_reference_costs(project):
+    return any(any(r[i] != 0 for i in range(2,8))
+               for r in st.session_state.get("removed_contracts", {}).get(project, {}).values())
 SYS_BY_ID = {r[0]: r for r in SYS_ROWS}
 UNITS = ["un", "gl", "m", "m²", "m³", "kg", "t", "HH", "l", "set"]
 CURRENCIES = ["USD", "CLP", "EUR", "UF"]
@@ -106,6 +193,8 @@ def fx_applied(project, currency):
     return frozen["value"] if frozen is not None else fx_reference(project)[currency]
 
 def update_fx(project, action, currency=None):
+    if is_archived(project):
+        return
     projects = dict(st.session_state.get("project_fx", {}))
     current = fx_settings(project)
     updated = {"sample": current["sample"], "frozen": dict(current["frozen"])}
@@ -124,10 +213,14 @@ PART_COLUMNS = ["Descripción", "Cantidad", "Unidad", "Moneda", "Compra foránea
                 "Horas hombre", "Total USD (ref.)"]
 
 def contract_sys_rows(contract):
-    assigned = CONTRACT_SYS.get(contract, ())
+    record = get_project(st.session_state.get("project", "Proyecto A"))
+    assigned = CONTRACT_SYS.get(contract, ()) if record and record["Demo"] else ()
     return [r if r[0] in assigned else (r[0], r[1], 0,0,0,0,0,0,"0,00%") for r in SYS_ROWS]
 
 def example_parts(contract, sys_id):
+    record = get_project(st.session_state.get("project", "Proyecto A"))
+    if not record or not record["Demo"]:
+        return []
     if (contract,sys_id)==("001","10"):
         return [
             ["Hormigón de fundaciones",100.0,"m³","USD",0.0,10000.0,12000.0,28000.0,0.0,700.0,50000.0],
@@ -356,6 +449,14 @@ if "capex_view" not in st.session_state:
 # de Streamlit, sin navegar a otra URL ni reiniciar la sesión.
 AREA_CSS = """
 :host {display:block;font-family:inherit;color:#153044;}
+.fx-table td {height:36px;vertical-align:middle;padding:3px 8px;text-align:center!important;}
+.fx-table td:first-child {text-align:left!important;}
+.fx-table td:nth-child(3) {color:#16704b;font-weight:700;}
+.fx-action {font:inherit;font-size:12px;color:#153044;background:#fff;border:1px solid #b6c6d0;border-radius:5px;padding:4px 12px;min-width:120px;cursor:pointer;line-height:18px;}
+.fx-action:hover,.fx-action:focus-visible {background:#e1eeed;outline:1px solid #0f766e;}
+.fx-locked {color:#986418;font-weight:600;}
+.fx-auto {color:#16704b;}
+
 .table-heading {font-size:14px;line-height:20px;font-weight:650;margin:0 0 8px;}
 .sys-scroll {overflow-x:auto;}
 .sys-table {width:100%;border-collapse:collapse;font-size:12.5px;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap;}
@@ -382,7 +483,7 @@ export default function(component) {
         if (!button || !root.contains(button)) return;
         event.preventDefault();
         const target = button.dataset.view;
-        if (target === 'direct' || target === 'indirect' || /^contract:[0-9]+$/.test(target) || /^sys:[0-9]+$/.test(target)) {
+        if (target === 'direct' || target === 'indirect' || /^contract:[0-9]+$/.test(target) || /^sys:[0-9]+$/.test(target) || /^fx:(freeze|unfreeze):(USD|EUR|UF)$/.test(target)) {
             setTriggerValue('navigate', target);
         }
     };
@@ -419,6 +520,23 @@ def go(page):
     st.session_state.page = page
     reset_capex_view()
 
+def open_project(name):
+    if get_project(name):
+        st.session_state.project = name
+        go("CAPEX")
+
+def back_projects():
+    go("Historial de proyectos" if is_archived(st.session_state.get("project","")) else "Proyectos activos")
+
+def on_fx_navigation():
+    event = st.session_state.get("fx_navigation", {})
+    target = event.get("navigate", "")
+    if isinstance(target,str) and target.startswith("fx:"):
+        _, action, currency = target.split(":")
+        if action in ("freeze","unfreeze") and currency in FX_NAMES:
+            update_fx(st.session_state.get("project","Proyecto A"),action,currency)
+
+
 with st.sidebar:
     st.markdown('<div class="brand"><div class="brandmark">EP</div><div><div class="brandname">Engineering<br>Portal</div><div class="brandversion">V0.1 Alpha</div></div></div>', unsafe_allow_html=True)
     st.caption("ESPACIO DE TRABAJO")
@@ -426,12 +544,15 @@ with st.sidebar:
     with st.container(key="sidebar_nav", gap=None):
         for entry in PAGES:
             st.button(entry, key=f"nav_{entry}", width="stretch",
-                      type="primary" if entry == page else "secondary",
+                      type="primary" if entry == (("Historial de proyectos" if is_archived(st.session_state.get("project","")) else "Proyectos activos") if page=="CAPEX" else page) else "secondary",
                       on_click=go, args=(entry,))
     st.divider()
-    st.caption("Proyecto activo")
-    project = st.selectbox("Proyecto activo", [p["Proyecto"] for p in PROJECTS], key="project", label_visibility="collapsed", on_change=reset_capex_view)
-    st.divider()
+    project = st.session_state.get("project","Proyecto A")
+    if page == "CAPEX":
+        st.caption("CAPEX en consulta" if is_archived(project) else "Proyecto activo")
+        st.markdown(f"**{escape(project)}**")
+        st.button("Volver a proyectos",key="sidebar_back_projects",icon=":material/arrow_back:",on_click=back_projects,width="stretch")
+        st.divider()
     st.markdown("**Usuario 01**")
     st.caption("Perfil de demostración · Sin autenticación")
 
@@ -440,7 +561,11 @@ if not (page == "CAPEX" and st.session_state.capex_view in ("direct", "summary",
     st.caption("Ambiente de pruebas · Datos ficticios · Sin conexión a información corporativa")
 
 def project_table():
-    st.dataframe(pd.DataFrame(PROJECTS), hide_index=True, width="stretch")
+    rows = [{k:p[k] for k in ("Código","Proyecto","Etapa","Estado","Responsable","Entrega","Avance")} for p in active_projects()]
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    else:
+        st.caption("No hay proyectos activos.")
 
 def chart():
     bars = alt.Chart(SUMMARY).mark_bar(color="#148b84",cornerRadiusEnd=5).encode(
@@ -458,14 +583,14 @@ if page == "Inicio":
     st.title("Panel de control")
     st.markdown('<div class="hero"><h2>Espacio de ingeniería</h2><p>Organiza proyectos, estimaciones y revisión económica en un mismo portal.</p></div>', unsafe_allow_html=True)
     a,b,c,d=st.columns(4)
-    a.metric("Proyectos de ejemplo","3")
+    a.metric("Proyectos activos",len(active_projects()))
     b.metric("CAPEX de referencia",DEMO_TOTAL)
     c.metric("Partidas de ejemplo","8")
     d.metric("Estado del portal","Alpha")
     st.subheader("Aplicaciones")
     for col,(name,desc,icon) in zip(st.columns(3),[
-        ("Proyectos","Cartera y estados de proyecto",":material/folder_open:"),
-        ("CAPEX","Plantilla de estimación de costos",":material/calculate:"),
+        ("Proyectos activos","Cartera y estados de proyecto",":material/folder_open:"),
+        ("Historial de proyectos","Estimados aprobados",":material/inventory_2:"),
         ("Análisis","Distribución de costos y Pareto",":material/bar_chart:")
     ]):
         with col:
@@ -473,17 +598,89 @@ if page == "Inicio":
                 st.markdown(f"### {icon} {name}")
                 st.caption(desc)
                 st.button(f"Abrir {name}", key=f"go_{name}",on_click=go,args=(name,),width="stretch")
-    st.subheader("Proyectos de ejemplo")
+    st.subheader("Proyectos activos")
     project_table()
 
-elif page == "Proyectos":
-    st.title("Proyectos")
-    st.caption("Cartera de prueba · Selecciona un proyecto en el menú lateral.")
-    project_table()
-    st.button("Ir a CAPEX",on_click=go,args=("CAPEX",),type="primary")
+elif page in ("Proyectos activos", "Historial de proyectos"):
+    historical = page == "Historial de proyectos"
+    title, create = st.columns([5,2],vertical_alignment="center")
+    with title:
+        st.title(page)
+    if not historical:
+        with create:
+            with st.popover("Nuevo proyecto",icon=":material/add:",width="stretch"):
+                code = f"PR-{max((int(p['Código'].split('-')[1]) for p in project_records()),default=0)+1:03d}"
+                st.caption(f"{code} · Solo datos ficticios")
+                with st.form("new_project_form",clear_on_submit=True):
+                    name = st.text_input("Nombre del proyecto",max_chars=100,key="new_project_name")
+                    stage = st.selectbox("Etapa de ingeniería",["FEL 1 · Conceptual","FEL 2 · Prefactibilidad","FEL 3 · Ingeniería básica","Ingeniería de detalle"],index=2)
+                    a,b=st.columns(2)
+                    with a:
+                        start=st.date_input("Fecha de inicio",value=today_cl(),key="new_project_start")
+                    with b:
+                        delivery=st.date_input("Fecha de entrega",value=today_cl()+timedelta(days=30),key="new_project_delivery")
+                    manager=st.selectbox("Responsable",["Usuario 01","Usuario 02","Usuario 03"])
+                    scope=st.text_area("Descripción del alcance",max_chars=500)
+                    if st.form_submit_button("Crear proyecto",type="primary",width="stretch"):
+                        if not name.strip():
+                            st.error("Ingresa un nombre.")
+                        elif any(p["Proyecto"].casefold()==name.strip().casefold() for p in project_records()):
+                            st.error("Ya existe un proyecto con ese nombre.")
+                        elif delivery<start:
+                            st.error("La entrega debe ser igual o posterior al inicio.")
+                        else:
+                            project_records().append({"Código":code,"Proyecto":name.strip(),"Disciplina":"Multidisciplinario","Etapa":stage,"Estado":"Borrador","Inicio":start,"Entrega":delivery,"Responsable":manager,"Avance":0,"Alcance":scope,"Demo":False,"Aprobación":None})
+                            st.session_state.project_notice=f"{code} creado."
+                            st.rerun()
+    st.caption("CAPEX aprobados · Consulta de la revisión archivada" if historical else "Selecciona un proyecto para abrir su Area Summary.")
+    for notice in ("project_notice","archive_notice"):
+        if notice in st.session_state:
+            st.toast(st.session_state.pop(notice),icon=":material/check_circle:")
+    records = [p for p in project_records() if (p["Estado"]=="Aprobado")==historical]
+    if not records:
+        st.info("Todavía no hay CAPEX aprobados." if historical else "No hay proyectos activos.")
+    else:
+        widths=[3.2,1.45,1.5,1.1,1.4,1.05]
+        for c,label in zip(st.columns(widths),["Proyecto","Responsable","Entrega","Avance","Estado","Abrir"]):
+            c.markdown(f'<div class="table-heading" style="font-size:12px;">{label}</div>',unsafe_allow_html=True)
+        for record in records:
+            with st.container(border=True,gap="small"):
+                a,b,c,d,e,f=st.columns(widths,vertical_alignment="center")
+                with a:
+                    st.markdown(f"**{escape(record['Proyecto'])}**")
+                    st.caption(f"{record['Código']} · {record['Etapa']} · Rev. 00")
+                with b: st.write(record["Responsable"])
+                with c:
+                    st.write(record["Entrega"].strftime("%d-%m-%Y"))
+                    remaining=days_left(record)
+                    if historical:
+                        st.caption("Archivado "+record["Aprobación"].strftime("%d-%m-%Y"))
+                    else:
+                        color="#b23d38" if remaining<0 else "#a66b16" if remaining<=5 else "#16704b"
+                        label=f"{abs(remaining)} días de atraso" if remaining<0 else f"{remaining} días restantes"
+                        st.markdown(f'<span style="font-size:12px;color:{color};">{label}</span>',unsafe_allow_html=True)
+                with d:
+                    st.progress(record["Avance"],text=f"{record['Avance']}%")
+                with e: st.write(record["Estado"])
+                with f:
+                    st.button("Abrir",icon=":material/arrow_forward:",key=f"open_{record['Código']}",width="stretch",on_click=open_project,args=(record["Proyecto"],))
+    st.caption("Datos de demostración · Almacenamiento temporal en la sesión.")
+
 
 elif page == "CAPEX":
     view = st.session_state.capex_view
+    record = get_project(project)
+    archived = is_archived(project)
+    if not record:
+        go("Proyectos activos")
+        st.rerun()
+    if not record["Demo"]:
+        DEMO_TOTAL = "USD 0"
+        DIRECT_TOTAL = INDIRECT_TOTAL = SUBTOTAL = CONTINGENCY = PROJECT_TOTAL = RD_TOTAL = 0
+        SYS_TOTAL = ("","TOTAL COSTOS DIRECTOS",0,0,0,0,0,0,"0,00%")
+        SYS_ROWS = [(r[0],r[1],0,0,0,0,0,0,"0,00%") for r in SYS_ROWS]
+        INDIRECT_ROWS = [(r[0],r[1],0) for r in INDIRECT_ROWS]
+        INDIRECT_DETAILS = [(g,0,[(label,0) for label,_ in children]) for g,_,children in INDIRECT_DETAILS]
 
     def context():
         st.caption(f"{project} · Revisión 00 · Moneda USD · Datos ficticios · Solo consulta")
@@ -494,31 +691,93 @@ elif page == "CAPEX":
             with title:
                 st.markdown('<h1 class="direct-title" style="padding:0;margin:0;font-size:30px;">Area Summary</h1>', unsafe_allow_html=True)
             with create:
-                with st.popover("Nuevo contrato", icon=":material/add:", width="stretch"):
-                    st.caption("Solo datos ficticios · Guardado temporal en este proyecto.")
-                    st.markdown(f"**Código:** {next_contract_code(project)}")
-                    with st.form("new_contract_form", clear_on_submit=True):
-                        name = st.text_input("Descripción del contrato", max_chars=120,
-                                             key="new_contract_name", placeholder="Ej.: Paquete de equipos D")
-                        if st.form_submit_button("Crear contrato", type="primary", width="stretch"):
-                            name = name.strip()
-                            if not name:
-                                st.error("Ingresa una descripción.")
-                            elif any(r[1].casefold() == name.casefold() for r in project_contract_rows(project)):
-                                st.error("Ya existe un contrato con esa descripción en el proyecto.")
+                if not archived:
+                    with st.popover("Gestionar contratos", icon=":material/settings:", width="stretch"):
+                        st.caption("Solo datos ficticios · Cambios temporales en este proyecto.")
+                        action = st.radio("Acción", ["Crear", "Modificar", "Eliminar"], horizontal=True,
+                                          key=f"contract_action_{record['Código']}", label_visibility="collapsed")
+                        if action == "Crear":
+                            st.markdown(f"**Código:** {next_contract_code(project)}")
+                            with st.form("new_contract_form", clear_on_submit=True):
+                                name = st.text_input("Descripción del contrato", max_chars=120,
+                                                     key="new_contract_name", placeholder="Ej.: Paquete de equipos D")
+                                if st.form_submit_button("Crear contrato", type="primary", width="stretch"):
+                                    name = name.strip()
+                                    error = contract_name_error(project, name)
+                                    if error:
+                                        st.error(error)
+                                    elif not archived:
+                                        code = next_contract_code(project)
+                                        created = dict(st.session_state.get("created_contracts", {}))
+                                        created[project] = [*created.get(project, []),
+                                                            (code, name, 0, 0, 0, 0, 0, 0, "0,00%")]
+                                        st.session_state.created_contracts = created
+                                        st.session_state.contract_notice = f"Contrato {code} creado en {project}."
+                                        st.rerun()
+                        else:
+                            available = project_contract_by_id(project)
+                            if not available:
+                                st.caption("No hay contratos activos para gestionar.")
                             else:
-                                code = next_contract_code(project)
-                                created = dict(st.session_state.get("created_contracts", {}))
-                                created[project] = [*created.get(project, []),
-                                                    (code, name, 0, 0, 0, 0, 0, 0, "0,00%")]
-                                st.session_state.created_contracts = created
-                                st.session_state.contract_notice = f"Contrato {code} creado en {project}."
-                                st.rerun()
+                                code = st.selectbox("Contrato", list(available),
+                                                     format_func=lambda key: f"{key} · {available[key][1]}",
+                                                     key=f"contract_selected_{record['Código']}_{action}")
+                                if action == "Modificar":
+                                    with st.form("rename_contract_form"):
+                                        name = st.text_input("Nueva descripción", value=available[code][1], max_chars=120,
+                                                             key=f"rename_{record['Código']}_{code}")
+                                        if st.form_submit_button("Guardar descripción", type="primary", width="stretch"):
+                                            name=name.strip()
+                                            error=contract_name_error(project,name,ignore=code)
+                                            if error:
+                                                st.error(error)
+                                            elif rename_contract(project,code,name):
+                                                st.session_state.contract_notice=f"Contrato {code} modificado."
+                                                st.rerun()
+                                else:
+                                    st.warning("El contrato se retirará del resumen junto con sus partidas. Su código y borradores se conservarán como historial temporal. Los totales de referencia no se recalculan todavía.")
+                                    confirmed=st.checkbox(f"Confirmo eliminar el contrato {code}",
+                                                          key=f"confirm_remove_{record['Código']}_{code}")
+                                    if st.button("Eliminar contrato",icon=":material/delete:",type="primary",
+                                                 key="delete_contract",disabled=not confirmed,width="stretch"):
+                                        if remove_contract(project,code):
+                                            st.session_state.contract_notice=f"Contrato {code} retirado del proyecto."
+                                            st.rerun()
             with total:
-                st.markdown(f'<div class="direct-total"><small>CAPEX total</small><strong>{DEMO_TOTAL}</strong></div>',unsafe_allow_html=True)
+                if removed_reference_costs(project):
+                    st.markdown('<div class="direct-total"><small>CAPEX total · Referencia anterior</small><strong>'+DEMO_TOTAL+'</strong></div>',unsafe_allow_html=True)
+                else:
+                    st.markdown(f'<div class="direct-total"><small>CAPEX total</small><strong>{DEMO_TOTAL}</strong></div>',unsafe_allow_html=True)
             if "contract_notice" in st.session_state:
                 st.toast(st.session_state.pop("contract_notice"), icon=":material/check_circle:")
             context()
+            with st.container(border=True,gap="small"):
+                a,b,c,d=st.columns([1.5,1.65,1.6,1.8],vertical_alignment="center")
+                with a:
+                    st.markdown(f'<div class="ref-crew" style="padding:0">Entrega</div><strong>{record["Entrega"].strftime("%d-%m-%Y")}</strong>',unsafe_allow_html=True)
+                with b:
+                    remaining=days_left(record)
+                    color="#b23d38" if remaining<0 else "#a66b16" if remaining<=5 else "#16704b"
+                    label="Plazo al aprobar" if archived else "Plazo restante"
+                    remaining_label=f"{abs(remaining)} días de atraso" if remaining<0 else f"{remaining} días"
+                    st.markdown(f'<div class="ref-crew" style="padding:0">{label}</div><strong style="color:{color};">{remaining_label}</strong>',unsafe_allow_html=True)
+                with c:
+                    st.progress(record["Avance"],text=f'Avance del CAPEX · {record["Avance"]}%')
+                with d:
+                    if archived:
+                        st.markdown("**Aprobado · Solo consulta**")
+                    else:
+                        with st.popover(record["Estado"],icon=":material/edit_note:",width="stretch"):
+                            st.caption("Avance declarado de demostración; no calculado.")
+                            statuses=["Borrador","En desarrollo","En revisión"]
+                            status=st.selectbox("Estado",statuses,index=statuses.index(record["Estado"]),key=f"status_{record['Código']}")
+                            progress=st.slider("Avance (%)",0,100,record["Avance"],key=f"progress_{record['Código']}")
+                            if st.button("Guardar estado",key="save_project_state",width="stretch"):
+                                update_project(project,status,progress)
+                                st.rerun()
+                            if record["Estado"]=="En revisión":
+                                confirm=st.checkbox("Confirmo archivar esta revisión en solo consulta",key=f"archive_confirm_{record['Código']}")
+                                st.button("Aprobar y archivar",key="archive_project",type="primary",disabled=not confirm,width="stretch",on_click=archive_project,args=(project,))
             with st.container(border=True, gap="small"):
                 header = """<thead><tr><th rowspan="2">Contrato</th><th rowspan="2">Descripción</th>
                 <th colspan="2">Compras directas</th><th>Compras contratista</th>
@@ -543,11 +802,14 @@ elif page == "CAPEX":
                 table_rows += money_row("Contingencia",CONTINGENCY)
                 table_rows += money_row("TOTAL COSTOS DEL PROYECTO",PROJECT_TOTAL,"project-total")
                 table_rows += money_row("TOTAL COSTOS EQUIPAMIENTOS I+D",RD_TOTAL)
-                table_rows += money_row("CAPEX TOTAL",1000000,"grand-total")
+                table_rows += money_row("CAPEX TOTAL",PROJECT_TOTAL+RD_TOTAL,"grand-total")
                 markup = ('<div class="table-heading">Resumen por contratos y costos indirectos</div>'
                           '<div class="sys-scroll"><table class="sys-table area-table">'+header+"<tbody>"+table_rows+"</tbody></table></div>")
                 area_table_component(key="area_navigation",data=markup,on_navigate_change=on_area_navigation)
-                st.caption("Datos de demostración · Importes estáticos; sin motor de cálculo.")
+                if removed_reference_costs(project):
+                    st.warning("Se retiraron contratos con importes de ejemplo. Los subtotales y porcentajes son referencias anteriores y están pendientes de recalcular.")
+                else:
+                    st.caption("Datos de demostración · Importes estáticos; sin motor de cálculo.")
             a,b,c,d = st.columns(4)
             with a:
                 st.button("Registro de partidas", icon=":material/list_alt:", key="open_partidas",
@@ -588,7 +850,10 @@ elif page == "CAPEX":
                               + "".join(html_row(r) for r in SYS_ROWS) + "</tbody><tfoot>"
                               + html_row(SYS_TOTAL) + "</tfoot></table></div>")
                     st.markdown(markup, unsafe_allow_html=True)
-                    st.caption("Datos de demostración · Importes, HH y porcentajes ficticios.")
+                    if removed_reference_costs(project):
+                        st.warning("Resumen SYS de referencia anterior: no refleja las bajas de contratos hasta implementar el motor de cálculo.")
+                    else:
+                        st.caption("Datos de demostración · Importes, HH y porcentajes ficticios.")
         elif view == "contract":
             contract=st.session_state.get("active_contract","001")
             info=project_contract_by_id(project)[contract]
@@ -635,7 +900,7 @@ elif page == "CAPEX":
                     st.markdown(f'<h1 class="direct-title" style="padding:0;margin:0;font-size:26px;">SYS {sys_id} · {escape(sys_row[1])}</h1>',unsafe_allow_html=True)
                 with total:
                     st.markdown(f'<div class="direct-total"><small>Total SYS de referencia</small><strong>{usd(sys_row[7])}</strong></div>',unsafe_allow_html=True)
-                st.caption(f"{project} · Contrato {contract} · Revisión 00 · Ingreso de datos ficticios")
+                st.caption(f"{project} · Contrato {contract} · Revisión 00 · "+("Solo consulta · Aprobado" if archived else "Ingreso de datos ficticios"))
                 draft_key=(project,contract,sys_id)
                 if "sys_drafts" not in st.session_state:
                     st.session_state.sys_drafts={}
@@ -653,7 +918,7 @@ elif page == "CAPEX":
                     st.markdown('<div class="table-heading">Partidas del sistema</div>',unsafe_allow_html=True)
                     editor=st.data_editor(initial,
                         key=f"sys_editor_{project}_{contract}_{sys_id}_{draft_version}",width="stretch",hide_index=True,
-                        num_rows="dynamic",row_height=30,disabled=["Total USD (ref.)"],
+                        num_rows="fixed" if archived else "dynamic",row_height=30,disabled=True if archived else ["Total USD (ref.)"],
                         column_config={
                             "Descripción":st.column_config.TextColumn(required=True,width="large"),
                             "Cantidad":st.column_config.NumberColumn(min_value=0.0,required=True),
@@ -662,7 +927,7 @@ elif page == "CAPEX":
                             **{c:st.column_config.NumberColumn(min_value=0.0,format="localized") for c in PART_COLUMNS[4:10]},
                             "Total USD (ref.)":st.column_config.NumberColumn(format="localized"),
                         })
-                    if st.button("Guardar borrador de sesión",icon=":material/save:",key="save_sys",type="primary"):
+                    if not archived and st.button("Guardar borrador de sesión",icon=":material/save:",key="save_sys",type="primary"):
                         if editor.empty or (editor["Descripción"].fillna("").str.strip().ne("").all()
                                             and editor["Unidad"].isin(UNITS).all()
                                             and editor["Moneda"].isin(CURRENCIES).all()
@@ -761,13 +1026,13 @@ elif page == "CAPEX":
                         st.caption("Valores estáticos con un dólar ficticio de CLP 1.000. Tabla 2 y motor de cálculo pendientes de definición.")
         elif view == "partidas":
             st.title("Registro de partidas")
-            st.caption(f"{project} · Revisión 00 · Moneda USD · Ejemplo de ingreso")
+            st.caption(f"{project} · Revisión 00 · Moneda USD · "+("Solo consulta · Aprobado" if archived else "Ejemplo de ingreso"))
             st.caption("Edición demostrativa de cantidades y precios. No se recalculan los resúmenes.")
             discipline=st.selectbox("Filtrar por disciplina",["Todas"]+sorted(SUMMARY["Disciplina"].tolist()))
-            table=pd.DataFrame(ROWS,columns=COLUMNS)
+            table=pd.DataFrame(ROWS if record["Demo"] else [],columns=COLUMNS)
             if discipline!="Todas":
                 table=table[table["Disciplina"]==discipline].reset_index(drop=True)
-            st.data_editor(table,hide_index=True,width="stretch",disabled=["Código","Disciplina","Partida","Unidad","Total USD ilustrativo"],key=f"editor_{project}_{discipline}",
+            st.data_editor(table,hide_index=True,width="stretch",disabled=True if archived else ["Código","Disciplina","Partida","Unidad","Total USD ilustrativo"],key=f"editor_{project}_{discipline}",
                 column_config={"Cantidad":st.column_config.NumberColumn(min_value=0),"P. unitario USD":st.column_config.NumberColumn(min_value=0,format="dollar"),"Total USD ilustrativo":st.column_config.NumberColumn(format="dollar")})
             st.caption("Cambios temporales de la sesión. No se guardan ni se comparten con otros usuarios.")
         elif view == "bases":
@@ -788,31 +1053,17 @@ elif page == "CAPEX":
                         st.caption(f"Fuente de demostración · Muestra {fx_settings(project)['sample']+1:02d}")
                     with refresh:
                         st.button("Actualizar referencias", icon=":material/refresh:", key="fx_refresh",
-                                  width="stretch", on_click=update_fx, args=(project,"refresh"),
+                                  width="stretch", disabled=archived, on_click=update_fx, args=(project,"refresh"),
                                   help="Alterna entre cotizaciones ficticias para probar el comportamiento.")
-                    columns = [2.6,1.5,1.5,2.0,2.1]
-                    for col,label in zip(st.columns(columns), ("Moneda / unidad","Referencia CLP","Aplicado CLP","Modalidad","Acción")):
-                        col.markdown(f'<div style="background:#e8eef3;color:#153044;padding:6px;font-size:12px;font-weight:650;text-align:center;border-radius:3px;">{label}</div>', unsafe_allow_html=True)
                     settings = fx_settings(project)
+                    body = ""
                     for currency,name in FX_NAMES.items():
-                        frozen = settings["frozen"].get(currency)
-                        curr, reference, applied, status, action = st.columns(columns,vertical_alignment="center")
-                        with curr:
-                            st.markdown(f"**{currency}** · {name}")
-                        with reference:
-                            st.markdown(f'<div style="text-align:center;font-variant-numeric:tabular-nums;">{number(fx_reference(project)[currency])}</div>',unsafe_allow_html=True)
-                        with applied:
-                            st.markdown(f'<div style="text-align:center;font-weight:700;color:#16704b;font-variant-numeric:tabular-nums;">{number(fx_applied(project,currency))}</div>',unsafe_allow_html=True)
-                        with status:
-                            if frozen:
-                                st.markdown(f'<div style="font-size:13px;color:#936018;text-align:center;font-weight:600;">Congelado · Muestra {frozen["sample"]+1:02d}</div>',unsafe_allow_html=True)
-                            else:
-                                st.markdown('<div style="font-size:13px;color:#16704b;text-align:center;">Automático (simulado)</div>',unsafe_allow_html=True)
-                        with action:
-                            st.button("Descongelar" if frozen else "Congelar valor",
-                                      icon=":material/lock_open:" if frozen else ":material/lock:",
-                                      key=f"fx_toggle_{currency}",width="stretch",
-                                      on_click=update_fx,args=(project,"unfreeze" if frozen else "freeze",currency))
+                        frozen=settings["frozen"].get(currency)
+                        mode=f'<span class="fx-locked">Congelado · Muestra {frozen["sample"]+1:02d}</span>' if frozen else '<span class="fx-auto">Automático (simulado)</span>'
+                        action="" if archived else f'<button class="fx-action" type="button" data-view="fx:{"unfreeze" if frozen else "freeze"}:{currency}">{"Descongelar" if frozen else "Congelar valor"}</button>'
+                        body+=f'<tr><td><b>{currency}</b> · {escape(name)}</td><td>{number(fx_reference(project)[currency])}</td><td>{number(fx_applied(project,currency))}</td><td>{mode}</td><td>{action or "—"}</td></tr>'
+                    markup='<div class="sys-scroll"><table class="sys-table fx-table"><thead><tr><th>Moneda / unidad</th><th>Referencia CLP</th><th>Aplicado CLP</th><th>Modalidad</th><th>Acción</th></tr></thead><tbody>'+body+'</tbody></table></div>'
+                    area_table_component(key="fx_navigation",data=markup,on_navigate_change=on_fx_navigation)
                     st.caption("Valores por 1 USD, 1 EUR o 1 UF, expresados en CLP. Actualizar referencias no modifica los valores congelados. No hay consulta real ni conversión de importes todavía.")
                 with st.container(border=True,gap="small"):
                     st.markdown('<div class="table-heading">Parámetros del estimado</div>',unsafe_allow_html=True)
@@ -822,7 +1073,7 @@ elif page == "CAPEX":
                         ("Revisión","00"),
                         ("Equipos y herramientas","2,00%"),
                         ("Utilidad compras contratista","5,00%"),
-                        ("Contingencia","USD 30.000 (referencia fija)"),
+                        ("Contingencia",usd(CONTINGENCY)+" (referencia fija)"),
                         ("Método de cálculo","Pendiente de implementación según instructivo"),
                     ]
                     body = "".join(f"<tr><td>{escape(k)}</td><td>{escape(v)}</td></tr>" for k,v in parameters)
